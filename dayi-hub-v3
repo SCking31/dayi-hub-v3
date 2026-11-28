@@ -22,15 +22,34 @@ local TweenService        = game:GetService("TweenService")
 local HttpService         = game:GetService("HttpService")
 local StarterGui         = game:GetService("StarterGui")
 local VirtualUser        = game:GetService("VirtualUser")
-local VirtualInputManager
-pcall(function()
-    VirtualInputManager = game:GetService("VirtualInputManager")
-end)
 
 local LocalPlayer = Players.LocalPlayer
-local Camera      = Workspace.CurrentCamera
+if not LocalPlayer then
+    repeat
+        task.wait(0.1)
+        LocalPlayer = Players.LocalPlayer
+    until LocalPlayer
+end
+local Camera = Workspace.CurrentCamera or Workspace:WaitForChild("Camera", 5)
 local IsMobileDevice = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 local MobileUIScale = IsMobileDevice and 0.6 or 1
+
+-- Safe GUI helpers (stored in getgenv to use 0 extra module registers)
+local _DE = type(getgenv) == "function" and getgenv() or _G
+_DE._dayiGetGui = function()
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui); if ok and h then return h end
+    end
+    local ok2 = pcall(function() local t=Instance.new("Folder");t.Parent=CoreGui;t:Destroy() end)
+    if ok2 then return CoreGui end
+    local pg; pcall(function() pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui",5) end)
+    return pg or CoreGui
+end
+_DE._dayiDel = function(name)
+    pcall(function() if type(gethui)=="function" then local h=gethui();if h then local o=h:FindFirstChild(name);if o then o:Destroy() end end end end)
+    pcall(function() local o=CoreGui:FindFirstChild(name);if o then o:Destroy() end end)
+    pcall(function() local pg=LocalPlayer:FindFirstChildOfClass("PlayerGui");if pg then local o=pg:FindFirstChild(name);if o then o:Destroy() end end end)
+end
 
 --==========================================================================
 -- LIVE FPS TRACKER (counts real rendered frames)
@@ -79,6 +98,15 @@ local Config = {
     LightOptimizer     = false,
     WaterOptimizer     = false,
     GrassOptimizer     = false,
+    ShaderPreset       = "None",
+    ShaderBloom        = false,
+    ShaderBloomIntensity = 0.6,
+    ShaderSunRays      = false,
+    ShaderSunRaysIntensity = 0.3,
+    ShaderBrightness   = 0.0,
+    ShaderContrast     = 0.0,
+    ShaderSaturation   = 0.0,
+    ShaderDepthOfField = false,
     WallhackESP        = false,
     SkeletonESP        = false,
     BoxESP             = false,
@@ -92,12 +120,16 @@ local Config = {
     ShowCircle         = false,
     CircleRadius       = 150,
     CircleColor        = Color3.fromRGB(0, 220, 220),
+    CircleColorMode    = "Cyan",  -- solid name or "Rainbow"/"PurplePink"/"NeonGrad"/"SunsetGrad"/"CyberpunkGrad"
     SpeedHack          = false,
     WalkSpeed          = 16,
     BunnyHop           = false,
     AutoJump           = false,
     AutoClicker        = false,
     AutoClickerInterval = 120,
+    MessageSpammer     = false,
+    SpamMessage        = "",
+    SpamRate           = 1,
     FlyMode            = false,
     FlySpeed           = 25,
     Noclip             = false,
@@ -312,10 +344,11 @@ local State = {
     BunnyHopConnection  = nil,
     AutoJumpConnection  = nil,
     AutoClickerConnection = nil,
+    MessageSpammerConn  = nil,
     InfiniteJumpConn    = nil,
     GodModeConnection   = nil,
     AntiRagdollConn     = nil,
-    CirclePart          = nil,
+    CircleRGBConn     = nil,
     BindKeyDown         = false,
     ESPUpdateConnection = nil,
     OriginalWalkSpeed   = 16,
@@ -323,6 +356,7 @@ local State = {
     OriginalZoomMax     = 128,
     OriginalZoomMin     = 0.5,
     LightingBackup      = {},
+    ShaderOriginals     = {},
     TextureBackup       = {},
     WaterBackup          = {},
     GrassBackup         = {},
@@ -378,17 +412,31 @@ end
 
 local function isSameTeam(player)
     if not Config.TeamCheck then return false end
-    return player.Team == LocalPlayer.Team
+    if player.Team ~= nil and LocalPlayer.Team ~= nil then
+        return player.Team == LocalPlayer.Team
+    end
+    if player.TeamColor ~= nil and LocalPlayer.TeamColor ~= nil and not player.Neutral and not LocalPlayer.Neutral then
+        return player.TeamColor == LocalPlayer.TeamColor
+    end
+    return false
 end
 
 local function isBehindWall(targetPart)
     if not Config.VisibilityCheck then return false end
-    local hrp = getHRP(LocalPlayer)
-    if not hrp then return false end
+    local origin = Camera and Camera.CFrame.Position
+    if not origin then
+        local hrp = getHRP(LocalPlayer)
+        if not hrp then return false end
+        origin = hrp.Position
+    end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { LocalPlayer.Character }
-    local result = Workspace:Raycast(hrp.Position, targetPart.Position - hrp.Position, params)
+    params.IgnoreWater = true
+    local filter = {}
+    if LocalPlayer.Character then table.insert(filter, LocalPlayer.Character) end
+    if Camera then table.insert(filter, Camera) end
+    params.FilterDescendantsInstances = filter
+    local result = Workspace:Raycast(origin, targetPart.Position - origin, params)
     if result and result.Instance then
         return not result.Instance:IsDescendantOf(targetPart.Parent)
     end
@@ -585,6 +633,11 @@ local AccentThemes = {
     Sky     = { main = Color3.fromRGB(14, 165, 233),  dk = Color3.fromRGB(5, 40, 70),   btn = Color3.fromRGB(10, 145, 210), bg = Color3.fromRGB(10, 50, 80),  tab = Color3.fromRGB(5, 25, 45) },
     Rose    = { main = Color3.fromRGB(244, 63, 94),   dk = Color3.fromRGB(90, 20, 35),   btn = Color3.fromRGB(220, 50, 80), bg = Color3.fromRGB(100, 25, 45),  tab = Color3.fromRGB(50, 15, 25) },
     Emerald = { main = Color3.fromRGB(16, 185, 129),  dk = Color3.fromRGB(5, 60, 40),   btn = Color3.fromRGB(15, 160, 110), bg = Color3.fromRGB(10, 70, 50),  tab = Color3.fromRGB(5, 35, 25) },
+    -- Gradient accent themes (animated 2-3 color blends, handled by toggleRGBAccent-style logic)
+    PurplePink  = { main = Color3.fromRGB(180, 60, 255), dk = Color3.fromRGB(55, 10, 90),  btn = Color3.fromRGB(140, 40, 220), bg = Color3.fromRGB(70, 15, 110), tab = Color3.fromRGB(35, 10, 55),  gradient = { Color3.fromRGB(160, 60, 255), Color3.fromRGB(236, 72, 153) } },
+    CyberpunkGrad = { main = Color3.fromRGB(0, 220, 255), dk = Color3.fromRGB(0, 50, 80),  btn = Color3.fromRGB(0, 180, 220), bg = Color3.fromRGB(0, 60, 100), tab = Color3.fromRGB(0, 30, 55),   gradient = { Color3.fromRGB(0, 220, 255), Color3.fromRGB(160, 60, 255), Color3.fromRGB(0, 220, 180) } },
+    SunsetGrad  = { main = Color3.fromRGB(255, 100, 60), dk = Color3.fromRGB(90, 30, 10),  btn = Color3.fromRGB(220, 80, 50), bg = Color3.fromRGB(100, 35, 15), tab = Color3.fromRGB(50, 18, 8),   gradient = { Color3.fromRGB(255, 80, 40), Color3.fromRGB(251, 191, 36), Color3.fromRGB(236, 72, 153) } },
+    NeonGrad    = { main = Color3.fromRGB(50, 255, 160), dk = Color3.fromRGB(10, 70, 45),  btn = Color3.fromRGB(40, 220, 140), bg = Color3.fromRGB(15, 80, 50), tab = Color3.fromRGB(8, 40, 25),   gradient = { Color3.fromRGB(50, 255, 160), Color3.fromRGB(0, 220, 255) } },
 }
 
 local function applyAccentTheme(name)
@@ -817,46 +870,6 @@ local function addRippleClick(button, color)
     end)
 end
 
-local staggerStates = {}
-
-local function staggerChildren(parent, delayPerItem)
-    delayPerItem = delayPerItem or 0.02
-    local state = staggerStates[parent] or {token = 0}
-    for _, tween in ipairs(state.tweens or {}) do
-        pcall(function() tween:Cancel() end)
-    end
-    state.token = state.token + 1
-    state.tweens = {}
-    staggerStates[parent] = state
-    local token = state.token
-    local items = {}
-    for _, child in ipairs(parent:GetChildren()) do
-        if child:IsA("GuiObject") and child.Name ~= "UIGradient" and child.Name ~= "UICorner" and child.Name ~= "UIStroke" and child.Name ~= "UIListLayout" and child.Name ~= "UIPadding" and child.Name ~= "UIGridLayout" then
-            local origPos = child.Position
-            child.Position = UDim2.new(origPos.X.Scale, origPos.X.Offset + 8, origPos.Y.Scale, origPos.Y.Offset)
-            child.Visible = false
-            items[#items + 1] = {child = child, origPos = origPos}
-        end
-    end
-    task.spawn(function()
-        for _, item in ipairs(items) do
-            if not parent.Parent or staggerStates[parent] ~= state or state.token ~= token then
-                return
-            end
-            item.child.Visible = true
-            local tween = TweenService:Create(item.child, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                Position = item.origPos,
-            })
-            state.tweens[#state.tweens + 1] = tween
-            tween:Play()
-            task.wait(delayPerItem)
-        end
-        if staggerStates[parent] == state and state.token == token then
-            state.tweens = {}
-        end
-    end)
-end
-
 local function makeScrollFrame(parent, props)
     local f = Instance.new("ScrollingFrame")
     f.Parent = parent
@@ -911,15 +924,20 @@ local function createToggle(parent, defaultOn, onChange)
         if on then
             makeUIGradient(btn, Colors.Green, Color3.fromRGB(16, 185, 129), 135)
         end
-        -- Spring bounce for knob
-        playSpringTween(knob, {
-            Position = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
-        }, "elastic", 0.4)
-        -- Knob scale punch
-        local origSize = knob.Size
-        playSpringTween(knob, {Size = UDim2.new(0, 22, 0, 22)}, "snappy", 0.1)
+        -- Spring bounce for knob (animate Position and Size separately so they don't cancel each other)
+        local targetPos = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+        TweenService:Create(knob, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+            Position = targetPos,
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 21, 0, 21),
+        }):Play()
         task.delay(0.1, function()
-            playSpringTween(knob, {Size = origSize}, "elastic", 0.3)
+            if knob and knob.Parent then
+                TweenService:Create(knob, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+                    Size = UDim2.new(0, 18, 0, 18),
+                }):Play()
+            end
         end)
         -- Ripple
         playRipple(btn, 22, 12, on and Colors.Green or Colors.ToggleOff)
@@ -1750,32 +1768,39 @@ end
 --==========================================================================
 -- MAIN GUI
 --==========================================================================
-local ScreenGui
-local MainFrame
-local MainFrameScale
-local toggleUIVisibility
-local showOnboarding
-local ContentArea
-local PageFrames = {}
-local SidebarButtons = {}
-local activeTab = nil
-local ConfigUI = nil
-local refreshConfigsPage
-local applyAllConfig
-local rebuildHubUI
-local loadConfigSlot
-local deleteConfigSlot
+local ScreenGui, MainFrame, MainFrameScale, toggleUIVisibility, showOnboarding, ContentArea
+local PageFrames, SidebarButtons, pageTransitionTweens = {}, {}, {}
+local activeTab, pageTransitionToken, ConfigUI = nil, 0, nil
+local refreshConfigsPage, applyAllConfig, rebuildHubUI, loadConfigSlot, deleteConfigSlot
+local buildPages, createColorPickerRow, toggleRGBAccent, showWarningUI
 
-local buildPages  -- forward declaration so the Reload UI closure can call it
-local createColorPickerRow  -- forward declaration so buildPremiumPage can call it
-local toggleRGBAccent  -- forward declaration so buildPremiumPage can call it
-local showWarningUI  -- forward declaration so Quick Actions can replay it
+local function cancelPageTransitionTweens()
+    for page, tween in pairs(pageTransitionTweens) do
+        pcall(function() tween:Cancel() end)
+        pageTransitionTweens[page] = nil
+    end
+end
+
+local function playPageTransition(page, tweenInfo, properties)
+    if not page or not page.Parent then return nil end
+    local previous = pageTransitionTweens[page]
+    if previous then
+        pcall(function() previous:Cancel() end)
+    end
+
+    local tween = TweenService:Create(page, tweenInfo, properties)
+    pageTransitionTweens[page] = tween
+    tween.Completed:Connect(function()
+        if pageTransitionTweens[page] == tween then
+            pageTransitionTweens[page] = nil
+        end
+    end)
+    tween:Play()
+    return tween
+end
 
 local function destroyOldGui()
-    local old = CoreGui:FindFirstChild("DAYI_HUB")
-    if old then old:Destroy() end
-    local old2 = LocalPlayer.PlayerGui:FindFirstChild("DAYI_HUB")
-    if old2 then old2:Destroy() end
+    _DE._dayiDel("DAYI_HUB")
     NotificationContainer = nil
 end
 
@@ -1802,7 +1827,7 @@ local function buildGUI()
     ScreenGui.DisplayOrder = 999
     pcall(function() ScreenGui.Parent = CoreGui end)
     if ScreenGui.Parent == nil then
-        ScreenGui.Parent = LocalPlayer.PlayerGui
+        ScreenGui.Parent = _DE._dayiGetGui()
     end
 
     -- Mobile floating logo toggle. It stays visible while the main UI is hidden.
@@ -1973,8 +1998,14 @@ local function buildGUI()
 
     pcall(function()
         local userId = LocalPlayer.UserId
-        local thumb = Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
-        avatarImage.Image = thumb
+        task.spawn(function()
+            local ok, thumb = pcall(function()
+                return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+            end)
+            if ok and thumb then
+                avatarImage.Image = thumb
+            end
+        end)
     end)
 
     makeTextLabel(playerBadge, {
@@ -2169,27 +2200,83 @@ local function buildGUI()
     end)
 
     --==== SIDEBAR ====
-    local sidebar = makeFrame(MainFrame, {
-        Size = UDim2.new(0, 180, 1, -104),
-        Position = UDim2.new(0, 0, 0, 54),
-        BackgroundColor3 = Colors.Sidebar,
-        BorderSizePixel = 0,
-    })
+    local sidebar = Instance.new("ScrollingFrame")
+    sidebar.Size = UDim2.new(0, 180, 1, -104)
+    sidebar.Position = UDim2.new(0, 0, 0, 54)
+    sidebar.BackgroundColor3 = Colors.Sidebar
+    sidebar.BorderSizePixel = 0
+    sidebar.ClipsDescendants = true
+    sidebar.ScrollingEnabled = true
+    sidebar.ScrollingDirection = Enum.ScrollingDirection.Y
+    sidebar.ScrollBarThickness = 3
+    sidebar.ScrollBarImageColor3 = Colors.Purple
+    sidebar.ScrollBarImageTransparency = 0.35
+    sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
+    sidebar.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+    sidebar.Active = true
+    sidebar.Parent = MainFrame
     makeUIGradient(sidebar, Colors.SidebarGrad1, Colors.SidebarGrad2, 180)
 
     local sidebarStroke = makeUIStroke(sidebar, Colors.Purple, 1, 0.88)
     sidebarStroke.LineJoinMode = Enum.LineJoinMode.Round
 
     local sidebarLayout = makeUIListLayout(sidebar, 2)
+    sidebarLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        sidebar.CanvasSize = UDim2.new(0, 0, 0, sidebarLayout.AbsoluteContentSize.Y + 8)
+    end)
+
+    -- Touch & mouse hold-and-drag scrolling for sidebar (mobile + PC)
+    local sidebarDragging = false
+    local sidebarDragMoved = false
+    local sidebarDragStartY = 0
+    local sidebarStartCanvasY = 0
+
+    local function beginSidebarDrag(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sidebarDragging = true
+            sidebarDragMoved = false
+            sidebarDragStartY = input.Position.Y
+            sidebarStartCanvasY = sidebar.CanvasPosition.Y
+        end
+    end
+    sidebar.InputBegan:Connect(beginSidebarDrag)
+
+    local sbDragConn = UserInputService.InputChanged:Connect(function(input)
+        if not sidebarDragging or not sidebar.Parent then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local deltaY = input.Position.Y - sidebarDragStartY
+            if math.abs(deltaY) > 6 then
+                sidebarDragMoved = true
+            end
+            if sidebarDragMoved then
+                local maxY = math.max(0, sidebar.CanvasSize.Y.Offset - sidebar.AbsoluteSize.Y)
+                sidebar.CanvasPosition = Vector2.new(0, math.clamp(sidebarStartCanvasY - deltaY, 0, maxY))
+            end
+        end
+    end)
+    local sbEndConn = UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sidebarDragging = false
+            task.defer(function() sidebarDragMoved = false end)
+        end
+    end)
+    sidebar.AncestryChanged:Connect(function(_, parent)
+        if not parent then
+            pcall(function() sbDragConn:Disconnect() end)
+            pcall(function() sbEndConn:Disconnect() end)
+        end
+    end)
 
     local tabDefs = {
         { name = "Graphics", icon = "🖥️" },
         { name = "Visual",   icon = "👁️" },
+        { name = "Aimbot",   icon = "🎯" },
         { name = "Player",   icon = "👤" },
         { name = "Premium",  icon = "👑", badge = "NEW", premiumOnly = true },
         { name = "Misc",     icon = "🧩" },
         { name = "Configs",  icon = "🗂️" },
         { name = "AI",        icon = "🤖", badge = "WIP", wip = true },
+        { name = "Shaders",  icon = "✨" },
         { name = "Settings",  icon = "⚙️" },
         { name = "Changelog", icon = "📝" },
         { name = "Credits",   icon = "🩷" },
@@ -2303,7 +2390,9 @@ local function buildGUI()
             name = nameLabel,
         }
 
+        btn.InputBegan:Connect(beginSidebarDrag)
         btn.MouseButton1Click:Connect(function()
+            if sidebarDragMoved then return end
             if locked then
                 notify("Premium Required", "Upgrade to Premium to access this tab.", 3)
                 -- Shake animation for locked tabs
@@ -2319,6 +2408,35 @@ local function buildGUI()
             end
             if activeTab == td.name then return end
             local oldTab = activeTab
+            local oldTabIndex = 1
+            for tabIndex, tabDef in ipairs(tabDefs) do
+                if tabDef.name == oldTab then
+                    oldTabIndex = tabIndex
+                    break
+                end
+            end
+            local newTabIndex = 1
+            for tabIndex, tabDef in ipairs(tabDefs) do
+                if tabDef.name == td.name then
+                    newTabIndex = tabIndex
+                    break
+                end
+            end
+            local isBackward = newTabIndex < oldTabIndex
+            pageTransitionToken = pageTransitionToken + 1
+            local thisTransition = pageTransitionToken
+            cancelPageTransitionTweens()
+            for name, page in pairs(PageFrames) do
+                if name ~= oldTab then
+                    page.Visible = false
+                    page.Position = UDim2.new(0, 0, 0, 0)
+                end
+            end
+            local currentPage = PageFrames[oldTab]
+            if currentPage then
+                currentPage.Visible = true
+                currentPage.Position = UDim2.new(0, 0, 0, 0)
+            end
             -- Deselect old with fade
             for name, widgets in pairs(SidebarButtons) do
                 widgets.btn.BackgroundColor3 = Colors.Sidebar
@@ -2346,28 +2464,36 @@ local function buildGUI()
             -- Ripple (tek seferlik, baglanti birikmesini onler)
             playRipple(btn, math.random(0, btn.AbsoluteSize.X), math.random(0, btn.AbsoluteSize.Y), Colors.PurpleBright)
 
-            -- Page transition: crossfade + slide + stagger
+            -- Keep tab changes lightweight: only the page frame moves, never each card.
             local oldPage = PageFrames[oldTab]
             local newPage = PageFrames[td.name]
+            local origin = UDim2.new(0, 0, 0, 0)
+            local oldDuration = isBackward and 0.10 or 0.15
+            local newDuration = isBackward and 0.12 or 0.18
             if oldPage then
-                TweenService:Create(oldPage, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
-                    Position = UDim2.new(0, -20, 0, 0),
-                }):Play()
-                task.delay(0.15, function()
+                local exitPosition = isBackward
+                    and UDim2.new(0, 0, 0, -8)
+                    or UDim2.new(0, -16, 0, 0)
+                local exitStyle = Enum.EasingStyle.Quad
+                playPageTransition(oldPage, TweenInfo.new(oldDuration, exitStyle, Enum.EasingDirection.In), {
+                    Position = exitPosition,
+                })
+                task.delay(oldDuration, function()
+                    if pageTransitionToken ~= thisTransition then return end
                     oldPage.Visible = false
-                    oldPage.Position = UDim2.new(0, 0, 0, 0)
+                    oldPage.Position = origin
                 end)
             end
             if newPage then
                 newPage.Visible = true
-                newPage.Position = UDim2.new(0, 20, 0, 0)
-                TweenService:Create(newPage, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-                    Position = UDim2.new(0, 0, 0, 0),
-                }):Play()
-                local scroll = newPage:FindFirstChildOfClass("ScrollingFrame")
-                if scroll then
-                    staggerChildren(scroll, 0.02)
-                end
+                local entryPosition = isBackward
+                    and UDim2.new(0, 0, 0, 10)
+                    or UDim2.new(0, 16, 0, 0)
+                local entryStyle = Enum.EasingStyle.Quad
+                newPage.Position = entryPosition
+                playPageTransition(newPage, TweenInfo.new(newDuration, entryStyle, Enum.EasingDirection.Out), {
+                    Position = origin,
+                })
             end
         end)
 
@@ -2858,38 +2984,17 @@ end
 -- AI (WIP) PAGE
 --==========================================================================
 local AIHelpMenu = table.concat({
-    "DAYI AI COMMAND CENTER — available prompts:",
+    "DAYI HELP — ask in plain language or start with /help.",
     "",
-    "PERFORMANCE",
-    "• /help how do I boost my FPS?",
-    "• /help what does FPS Booster do?",
-    "• /help what is Cutscene Remover?",
+    "PERFORMANCE  •  FPS, graphics, lag",
     "",
-    "FEATURES",
-    "• /help what is ESP?",
-    "• /help how does the aimbot work?",
-    "• /help what does Mobile Aimbot do?",
-    "• /help what is Bunny Hop?",
-    "• /help what does Auto Jump do?",
-    "• /help what is Auto Clicker?",
-    "• /help how do I change the click interval?",
+    "FEATURES  •  Visual tools, movement, Auto Clicker",
     "",
-    "SETTINGS & ACCESS",
-    "• /help how do I save my settings?",
-    "• /help how many config slots do I get?",
-    "• /help how do I change the theme?",
-    "• /help how do I change my keybind?",
-    "• /help how long does the key cache last?",
-    "• /help does it work on mobile?",
+    "SETTINGS  •  configs, theme, keybind, mobile",
     "",
-    "SUPPORT",
-    "• /help what does Premium give me?",
-    "• /help what is the Discord server?",
-    "• /help something is not working",
-    "• /help is this safe / can I get banned?",
-    "• /help who are you?",
-    "• /help what about owner?",
-    "• /help what will be added in the next update?",
+    "SUPPORT  •  safety, Discord, errors, version",
+    "",
+    "Try: “How do I save my settings?”",
 }, "\n")
 
 local AIHelpResponses = {
@@ -2942,12 +3047,24 @@ local AIHelpResponses = {
         response = "No idea, my owner is crazy... I never know what he's going to do next.",
     },
     {
-        keywords = {"what can you do", "how do i use you", "how to use ai", "commands"},
-        response = "Use /help followed by a question. I can answer a few DAYI HUB questions for now.",
+        keywords = {"what can you do", "how do i use you", "how to use ai", "commands", "what can you answer", "what topics"},
+        response = "Ask in plain language or add /help before a question. I can answer about the hub's features, settings, configs, and support.",
     },
     {
         keywords = {"config", "save settings", "load settings"},
         response = "Open the Configs tab to save, load, or delete named hub configurations.",
+    },
+    {
+        keywords = {"settings menu", "settings tab", "where are settings", "settings"},
+        response = "Open Settings for interface scale, background particles, and camera options. Feature-specific controls are in their own tabs.",
+    },
+    {
+        keywords = {"graphics tab", "graphics options", "visual quality"},
+        response = "Graphics contains the hub's visual and performance options. Use the Graphics tab to browse the available optimizers and toggles.",
+    },
+    {
+        keywords = {"misc tab", "miscellaneous", "extra features"},
+        response = "Misc contains additional movement and utility options. Open the Misc tab to see its current cards and controls.",
     },
     {
         keywords = {"how many config", "config limit", "config slot"},
@@ -2998,8 +3115,8 @@ local AIHelpResponses = {
         response = "Auto Jump watches for a grounded character and triggers the next jump for you. It is in Misc and is useful for simple movement loops.",
     },
     {
-        keywords = {"auto clicker", "autoclicker", "click interval", "click speed"},
-        response = "Auto Clicker sends left-clicks at your cursor using the interval set inside its Misc card. Lower milliseconds means faster clicks; it pauses while a text box is focused.",
+        keywords = {"auto clicker", "autoclicker", "click interval", "click speed", "auto clicker not working", "auto clicker broken"},
+        response = "Auto Clicker uses the interval in its Misc card and pauses while a text box is focused. It tries the available mouse1click helper, then VirtualUser; some runtimes block or ignore synthetic input, so a direct game-action handler may be needed.",
     },
     {
         keywords = {"key cache", "cache last", "three day", "3 day", "three days"},
@@ -3035,22 +3152,50 @@ local function normalizeAIQuestion(text)
     local normalized = string.lower(tostring(text or ""))
     normalized = normalized:gsub("^%s+", ""):gsub("%s+$", "")
     normalized = normalized:gsub("^/help%s*", "")
+    normalized = normalized:gsub("frames%s+per%s+second", "fps")
+    normalized = normalized:gsub("frame%s+rate", "fps")
+    normalized = normalized:gsub("aim%s+bot", "aimbot")
+    normalized = normalized:gsub("auto%s+click", "auto clicker")
+    normalized = normalized:gsub("autoclicker", "auto clicker")
+    normalized = normalized:gsub("bunnyhop", "bunny hop")
+    normalized = normalized:gsub("key%s+binding", "keybind")
+    normalized = normalized:gsub("key%s+bind", "keybind")
     normalized = normalized:gsub("[%p]", " ")
     normalized = normalized:gsub("%s+", " ")
-    return normalized
+    return normalized:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local AIStopWords = {
+    ["a"] = true, ["an"] = true, ["and"] = true, ["are"] = true,
+    ["be"] = true, ["can"] = true, ["do"] = true, ["does"] = true,
+    ["for"] = true, ["from"] = true, ["how"] = true, ["i"] = true,
+    ["in"] = true, ["is"] = true, ["it"] = true, ["me"] = true,
+    ["my"] = true, ["of"] = true, ["on"] = true, ["or"] = true,
+    ["please"] = true, ["the"] = true, ["this"] = true, ["to"] = true,
+    ["what"] = true, ["when"] = true, ["where"] = true, ["which"] = true,
+    ["who"] = true, ["why"] = true, ["with"] = true, ["would"] = true,
+    ["you"] = true, ["your"] = true, ["help"] = true, ["tell"] = true,
+    ["about"] = true, ["use"] = true, ["work"] = true,
+}
+
+local function getAIKeywordTokens(text)
+    local tokens = {}
+    local count = 0
+    for token in string.gmatch(text, "[%w]+") do
+        token = token:gsub("ies$", "y")
+        if string.len(token) > 4 and string.sub(token, -1) == "s" and token ~= "fps" then
+            token = string.sub(token, 1, -2)
+        end
+        if string.len(token) > 1 and not AIStopWords[token] and not tokens[token] then
+            tokens[token] = true
+            count = count + 1
+        end
+    end
+    return tokens, count
 end
 
 local function getAIHelpResponse(input)
-    local raw = tostring(input or "")
-    local trimmed = raw:gsub("^%s+", ""):gsub("%s+$", "")
-    local lower = string.lower(trimmed)
-
-    if string.sub(lower, 1, 5) ~= "/help"
-        or (string.len(lower) > 5 and not string.match(lower, "^/help%s")) then
-        return "Only messages that start with /help are processed. Example: /help what can you do?"
-    end
-
-    local question = normalizeAIQuestion(trimmed)
+    local question = normalizeAIQuestion(input)
     if question == ""
         or question == "help"
         or question == "list"
@@ -3059,18 +3204,37 @@ local function getAIHelpResponse(input)
         return AIHelpMenu
     end
 
-    -- Prefer the most specific keyword so "mobile aimbot", "delete config",
-    -- and "replay warning" do not get swallowed by broader matches.
+    local questionTokens, questionTokenCount = getAIKeywordTokens(question)
     local bestResponse = nil
-    local bestKeywordLength = 0
+    local bestScore = 0
     for _, entry in ipairs(AIHelpResponses) do
         for _, keyword in ipairs(entry.keywords) do
-            if string.find(question, keyword, 1, true) then
-                local keywordLength = string.len(keyword)
-                if keywordLength > bestKeywordLength then
-                    bestKeywordLength = keywordLength
-                    bestResponse = entry.response
+            local normalizedKeyword = normalizeAIQuestion(keyword)
+            local keywordTokens, keywordTokenCount = getAIKeywordTokens(normalizedKeyword)
+            local matchedTokens = 0
+            for token in pairs(keywordTokens) do
+                if questionTokens[token] then
+                    matchedTokens = matchedTokens + 1
                 end
+            end
+
+            local phraseMatch = string.find(question, normalizedKeyword, 1, true) ~= nil
+            local score = matchedTokens * 10
+            if keywordTokenCount > 0 then
+                score = score + (matchedTokens / keywordTokenCount) * 5
+            end
+            if phraseMatch then
+                score = score + 8 + math.min(keywordTokenCount, 5)
+            end
+
+            -- Multi-word matches beat broad one-word matches, while common
+            -- phrasing and synonyms can still find the intended answer.
+            if matchedTokens > 0 and questionTokenCount > 1 then
+                score = score + math.min(matchedTokens, 4)
+            end
+            if score > bestScore then
+                bestScore = score
+                bestResponse = entry.response
             end
         end
     end
@@ -3079,10 +3243,11 @@ local function getAIHelpResponse(input)
         return bestResponse
     end
 
-    return "I don't have an answer for that one yet. Type just /help to see the full list of questions I can answer."
+    return "I couldn't match that question yet. Try asking about FPS, Visual tools, configs, mobile, keybinds, movement, or type /help to browse the question list."
 end
 
-local function buildAIPage()
+local PageBuilders = {}
+function PageBuilders.AI()
     local page = createPageContainer("AI")
     createPageHeader(page, "✦", "AI Command Center", "Your local DAYI copilot for features, settings, and support.", Colors.Cyan)
 
@@ -3232,7 +3397,7 @@ local function buildAIPage()
     questionInput.BorderSizePixel = 0
     questionInput.ClearTextOnFocus = false
     pcall(function() questionInput.MultiLine = false end)
-    questionInput.PlaceholderText = "/help  ask a question or send it alone for the library"
+    questionInput.PlaceholderText = "Ask a DAYI question, or type /help to browse topics"
     pcall(function() questionInput.PlaceholderColor3 = Colors.TextFaint end)
     questionInput.Text = ""
     questionInput.TextColor3 = Colors.Text
@@ -3507,7 +3672,7 @@ local function buildAIPage()
     end)
 end
 
-local function buildGraphicsPage()
+function PageBuilders.Graphics()
     local page = createPageContainer("Graphics")
     createPageHeader(page, "🖥️", "Graphics", "Enhance your game graphics and performance.", Colors.Purple)
 
@@ -3572,7 +3737,131 @@ local function buildGraphicsPage()
     end
 end
 
-local function buildVisualPage()
+function PageBuilders.Shaders()
+    local page = createPageContainer("Shaders")
+    createPageHeader(page, "✨", "Shaders", "Lighting presets, post-processing and custom visual shaders.", Colors.Purple)
+
+    local scroll = createScrollContent(page, 52)
+    makeUIListLayout(scroll, 6)
+
+    createDropdownRow(scroll, "✨", "Shader Preset", {"None", "RTX Realistic", "Cyberpunk", "Golden Hour", "Vibrant Fantasy", "Moonlit Night"}, Config.ShaderPreset or "None", Colors.Purple, function(preset)
+        DayiHub.SetShaderPreset(preset)
+    end)
+
+    createToggleRow(scroll, "☀️", "Sun Rays", Colors.Amber, Config.ShaderSunRays, function(on)
+        DayiHub.SetToggle("ShaderSunRays", on)
+    end)
+    createSliderRow(scroll, "☀️", "Sun Rays Intensity", 0.05, 1.0, Config.ShaderSunRaysIntensity or 0.3, Colors.Amber, function(val)
+        DayiHub.SetSlider("ShaderSunRaysIntensity", val)
+    end)
+
+    createToggleRow(scroll, "🌟", "Bloom Effect", Colors.Cyan, Config.ShaderBloom, function(on)
+        DayiHub.SetToggle("ShaderBloom", on)
+    end)
+    createSliderRow(scroll, "🌟", "Bloom Intensity", 0.1, 3.0, Config.ShaderBloomIntensity or 0.6, Colors.Cyan, function(val)
+        DayiHub.SetSlider("ShaderBloomIntensity", val)
+    end)
+
+    createToggleRow(scroll, "🎬", "Depth of Field (Blur)", Colors.Pink, Config.ShaderDepthOfField, function(on)
+        DayiHub.SetToggle("ShaderDepthOfField", on)
+    end)
+
+    createSliderRow(scroll, "💡", "Brightness", -0.5, 0.5, Config.ShaderBrightness or 0.0, Colors.Purple, function(val)
+        DayiHub.SetSlider("ShaderBrightness", val)
+    end)
+    createSliderRow(scroll, "🌓", "Contrast", -0.5, 0.5, Config.ShaderContrast or 0.1, Colors.Purple, function(val)
+        DayiHub.SetSlider("ShaderContrast", val)
+    end)
+    createSliderRow(scroll, "🎨", "Saturation", -0.5, 1.0, Config.ShaderSaturation or 0.2, Colors.Pink, function(val)
+        DayiHub.SetSlider("ShaderSaturation", val)
+    end)
+
+    -- Reset Shaders Button card
+    local resetCard = makeFrame(scroll, {
+        Size = UDim2.new(1, 0, 0, 52),
+        BackgroundColor3 = Colors.Card,
+    })
+    makeUICorner(resetCard, 10)
+    makeUIGradient(resetCard, Colors.CardGrad1, Colors.CardGrad2, 135)
+    makeUIStroke(resetCard, Colors.Purple, 1, 0.8)
+
+    local resetBtn = makeButton(resetCard, {
+        Size = UDim2.new(1, -24, 0, 34),
+        Position = UDim2.new(0, 12, 0.5, -17),
+        BackgroundColor3 = Color3.fromRGB(70, 22, 30),
+        Text = "↺  Reset All Shaders to Default",
+        TextColor3 = Colors.Text,
+        TextSize = 12,
+        Font = Enum.Font.SourceSansBold,
+    })
+    makeUICorner(resetBtn, 8)
+    makeUIStroke(resetBtn, Colors.Red, 1, 0.55)
+    resetBtn.MouseButton1Click:Connect(function()
+        DayiHub.SetShaderPreset("None")
+        notify("Shaders", "All shaders have been reset to default.", 3)
+    end)
+end
+
+function PageBuilders.Aimbot()
+    local page = createPageContainer("Aimbot")
+    createPageHeader(page, "🎯", "Aimbot", "Aimbot settings and FOV circle configuration.", Colors.Cyan)
+
+    local scroll = createScrollContent(page, 52)
+    makeUIListLayout(scroll, 6)
+
+    createDropdownRow(scroll, "🎯", "Aimbot", {"ON", "OFF"}, Config.Aimbot and "ON" or "OFF", Colors.Cyan, function(val)
+        DayiHub.SetToggle("Aimbot", val == "ON")
+    end)
+    createDropdownRow(scroll, "📱", "Mobile Aimbot", {"ON", "OFF"}, Config.MobileAimbot and "ON" or "OFF", Colors.Cyan, function(val)
+        DayiHub.SetToggle("MobileAimbot", val == "ON")
+    end)
+    createDropdownRow(scroll, "⭕", "Show Circle", {"ON", "OFF"}, Config.ShowCircle and "ON" or "OFF", Colors.Red, function(val)
+        DayiHub.SetToggle("ShowCircle", val == "ON")
+    end)
+    createSliderRow(scroll, "📏", "Circle Radius", 50, 500, Config.CircleRadius or 150, Colors.Cyan, function(val)
+        DayiHub.SetSlider("CircleRadius", val)
+    end)
+    createBindKeyRow(scroll, "⌨️", "Bind Key", Colors.TextDim, function(key)
+        DayiHub.SetBindKey(key)
+    end, Config.BindKey)
+    createDropdownRow(scroll, "🎯", "Target", {"Head", "Body"}, Config.Target or "Head", Colors.TextDim, function(val)
+        DayiHub.SetTarget(val)
+    end)
+    createSliderRow(scroll, "🎯", "Aimbot Smoothness", 0.01, 0.99, Config.AimbotSmoothness or 0.15, Colors.Pink, function(val)
+        DayiHub.SetSlider("AimbotSmoothness", val)
+    end)
+    createToggleRow(scroll, "🛡️", "Teammate Check", Colors.Green, Config.TeamCheck, function(on)
+        DayiHub.SetToggle("TeamCheck", on)
+    end)
+    createToggleRow(scroll, "🧱", "Wall Check", Colors.Amber, Config.VisibilityCheck, function(on)
+        DayiHub.SetToggle("VisibilityCheck", on)
+    end)
+
+    -- Circle Color picker (solid + rainbow + gradients)
+    -- Gradient/rainbow modes use AccentThemes keys; solid use color lookup in SetCircleColor
+    local circleColorAllNames = {
+        "Cyan", "Red", "Green", "Pink", "Purple", "Amber", "White",
+        "Rainbow", "PurplePink", "NeonGrad", "SunsetGrad", "CyberpunkGrad",
+    }
+    -- For the swatch display we need AccentThemes entries for gradient names
+    -- Inject solid-only entries into AccentThemes so createColorPickerRow can render them
+    if not AccentThemes["Cyan"] then
+        AccentThemes["Cyan"]   = { main = Color3.fromRGB(0, 220, 220) }
+        AccentThemes["Red"]    = { main = Color3.fromRGB(255, 60, 60) }
+        AccentThemes["Green"]  = { main = Color3.fromRGB(34, 197, 94) }
+        AccentThemes["Pink"]   = { main = Color3.fromRGB(236, 72, 153) }
+        AccentThemes["Amber"]  = { main = Color3.fromRGB(251, 191, 36) }
+        AccentThemes["White"]  = { main = Color3.fromRGB(255, 255, 255) }
+    end
+    createColorPickerRow(scroll, "⭕", "Circle Color", Colors.Cyan,
+        circleColorAllNames,
+        Config.CircleColorMode or "Cyan",
+        function(colorName)
+            DayiHub.SetCircleColor(colorName)
+        end)
+end
+
+function PageBuilders.Visual()
     local page = createPageContainer("Visual")
     createPageHeader(page, "👁️", "Visual", "ESP, aimbot and visual enhancements.", Colors.Pink)
 
@@ -3591,27 +3880,9 @@ local function buildVisualPage()
     createToggleRow(scroll, "📛", "Name ESP", Colors.Purple, Config.NameESP, function(on)
         DayiHub.SetToggle("NameESP", on)
     end)
-    createDropdownRow(scroll, "🎯", "Aimbot", {"ON", "OFF"}, Config.Aimbot and "ON" or "OFF", Colors.Cyan, function(val)
-        DayiHub.SetToggle("Aimbot", val == "ON")
-    end)
-    createDropdownRow(scroll, "📱", "Mobile Aimbot", {"ON", "OFF"}, Config.MobileAimbot and "ON" or "OFF", Colors.Cyan, function(val)
-        DayiHub.SetToggle("MobileAimbot", val == "ON")
-    end)
-    createBindKeyRow(scroll, "⌨️", "Bind Key", Colors.TextDim, function(key)
-        DayiHub.SetBindKey(key)
-    end, Config.BindKey)
-    createDropdownRow(scroll, "🎯", "Target", {"Head", "Body"}, Config.Target or "Head", Colors.TextDim, function(val)
-        DayiHub.SetTarget(val)
-    end)
-    createDropdownRow(scroll, "⭕", "Show Circle", {"ON", "OFF"}, Config.ShowCircle and "ON" or "OFF", Colors.Red, function(val)
-        DayiHub.SetToggle("ShowCircle", val == "ON")
-    end)
-    createSliderRow(scroll, "📏", "Circle Radius", 50, 500, Config.CircleRadius or 150, Colors.Cyan, function(val)
-        DayiHub.SetSlider("CircleRadius", val)
-    end)
 end
 
-local function buildPlayerPage()
+function PageBuilders.Player()
     local page = createPageContainer("Player")
     createPageHeader(page, "👤", "Player", "Movement, physics and player modifications.", Colors.Cyan)
 
@@ -3623,9 +3894,6 @@ local function buildPlayerPage()
     end)
     createSliderRow(scroll, "⚡", "Walk Speed", 16, 200, Config.WalkSpeed or 16, Colors.Cyan, function(val)
         DayiHub.SetSlider("WalkSpeed", val)
-    end)
-    createSliderRow(scroll, "🎯", "Aimbot Smoothness", 0.01, 0.99, Config.AimbotSmoothness or 0.15, Colors.Pink, function(val)
-        DayiHub.SetSlider("AimbotSmoothness", val)
     end)
     createToggleRow(scroll, "✈️", "Fly Mode", Colors.Purple, Config.FlyMode, function(on)
         DayiHub.SetToggle("FlyMode", on)
@@ -3657,7 +3925,7 @@ local function buildPlayerPage()
     end
 end
 
-local function buildMiscPage()
+function PageBuilders.Misc()
     local page = createPageContainer("Misc")
     createPageHeader(page, "🧩", "Misc", "Extra movement tools and experimental features.", Colors.Purple)
 
@@ -3683,9 +3951,181 @@ local function buildMiscPage()
             DayiHub.SetSlider("AutoClickerInterval", value)
         end,
     })
+
+    -- ── Message Spammer card ──────────────────────────────────────────────
+    local spamCard = makeFrame(scroll, {
+        Size = UDim2.new(1, 0, 0, 180),
+        BackgroundColor3 = Colors.Card,
+    })
+    makeUICorner(spamCard, 10)
+    makeUIGradient(spamCard, Colors.CardGrad1, Colors.CardGrad2, 135)
+    makeUIStroke(spamCard, Colors.Purple, 1, 0.8)
+
+    local spamGlow = makeGlow(spamCard, Colors.Purple, UDim2.new(0, 60, 0, 60), UDim2.new(1, -40, 0, -20), 0.94)
+
+    -- Accent bar
+    local spamAccentBar = makeFrame(spamCard, {
+        Size = UDim2.new(0, 4, 1, -16),
+        Position = UDim2.new(0, 0, 0.5, -30),
+        BackgroundColor3 = Colors.Purple,
+        BorderSizePixel = 0,
+    })
+    makeUICorner(spamAccentBar, 2)
+
+    -- Icon
+    local spamIconCircle = makeFrame(spamCard, {
+        Size = UDim2.new(0, 36, 0, 36),
+        Position = UDim2.new(0, 10, 0, 10),
+        BackgroundColor3 = Colors.PurpleDk,
+    })
+    makeUICorner(spamIconCircle, 18)
+    makeUIGradient(spamIconCircle, Color3.fromRGB(80, 30, 160), Color3.fromRGB(50, 18, 100), 135)
+    makeUIStroke(spamIconCircle, Colors.PurpleBright, 1, 0.3)
+    makeTextLabel(spamIconCircle, {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "💬",
+        TextColor3 = Colors.Text,
+        TextSize = 18,
+        Font = Enum.Font.SourceSansBold,
+    })
+
+    makeTextLabel(spamCard, {
+        Size = UDim2.new(1, -130, 0, 18),
+        Position = UDim2.new(0, 54, 0, 10),
+        BackgroundTransparency = 1,
+        Text = "Message Spammer",
+        TextColor3 = Colors.Text,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.SourceSansBold,
+    })
+    makeTextLabel(spamCard, {
+        Size = UDim2.new(1, -130, 0, 14),
+        Position = UDim2.new(0, 54, 0, 30),
+        BackgroundTransparency = 1,
+        Text = "Sends a message to chat on repeat.",
+        TextColor3 = Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.SourceSans,
+    })
+
+    -- Toggle (top-right)
+    local spamToggle = createToggle(spamCard, Config.MessageSpammer, function(on)
+        DayiHub.SetToggle("MessageSpammer", on)
+    end)
+    spamToggle.Position = UDim2.new(1, -58, 0, 10)
+
+    -- TextBox for the message
+    local spamInput = Instance.new("TextBox")
+    spamInput.Parent = spamCard
+    spamInput.Size = UDim2.new(1, -24, 0, 30)
+    spamInput.Position = UDim2.new(0, 12, 0, 56)
+    spamInput.BackgroundColor3 = Colors.InputBg
+    spamInput.BorderSizePixel = 0
+    spamInput.ClearTextOnFocus = false
+    spamInput.PlaceholderText = "Type message to spam..."
+    spamInput.PlaceholderColor3 = Colors.TextFaint
+    spamInput.Text = Config.SpamMessage or ""
+    spamInput.TextColor3 = Colors.Text
+    spamInput.TextSize = 12
+    spamInput.TextXAlignment = Enum.TextXAlignment.Left
+    spamInput.Font = Enum.Font.SourceSans
+    spamInput.TextWrapped = false
+    spamInput.ZIndex = 2
+    makeUICorner(spamInput, 7)
+    makeUIStroke(spamInput, Colors.Purple, 1, 0.75)
+
+    spamInput:GetPropertyChangedSignal("Text"):Connect(function()
+        Config.SpamMessage = spamInput.Text
+    end)
+
+    -- Rate selector label
+    makeTextLabel(spamCard, {
+        Size = UDim2.new(1, -24, 0, 14),
+        Position = UDim2.new(0, 12, 0, 94),
+        BackgroundTransparency = 1,
+        Text = "Messages per second:",
+        TextColor3 = Colors.TextDim,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.SourceSansBold,
+    })
+
+    -- Rate buttons: 1 / 5 / 10 msg/s
+    local rateOptions = {1, 5, 10}
+    local rateLabels = {"1 msg/s", "5 msg/s", "10 msg/s"}
+    local rateButtons = {}
+    local rateBtnContainer = makeFrame(spamCard, {
+        Size = UDim2.new(1, -24, 0, 30),
+        Position = UDim2.new(0, 12, 0, 112),
+        BackgroundTransparency = 1,
+    })
+    makeUIListLayout(rateBtnContainer, 6, Enum.FillDirection.Horizontal)
+
+    local function updateRateBtns()
+        for idx, btn in ipairs(rateButtons) do
+            local isSelected = Config.SpamRate == rateOptions[idx]
+            btn.BackgroundColor3 = isSelected and Colors.PurpleBtn or Colors.Panel
+            makeUIStroke(btn, isSelected and Colors.Purple or Colors.TextFaint, 1, isSelected and 0.4 or 0.75)
+            btn.TextColor3 = isSelected and Colors.Text or Colors.TextDim
+        end
+    end
+
+    for idx, rate in ipairs(rateOptions) do
+        local rBtn = makeButton(rateBtnContainer, {
+            Size = UDim2.new(0, 72, 0, 28),
+            BackgroundColor3 = Colors.Panel,
+            Text = rateLabels[idx],
+            TextColor3 = Colors.TextDim,
+            TextSize = 11,
+            Font = Enum.Font.SourceSansBold,
+        })
+        makeUICorner(rBtn, 7)
+        makeUIStroke(rBtn, Colors.TextFaint, 1, 0.75)
+        rBtn.MouseButton1Click:Connect(function()
+            Config.SpamRate = rate
+            updateRateBtns()
+            if Config.MessageSpammer then setupMessageSpammer() end
+        end)
+        table.insert(rateButtons, rBtn)
+    end
+    updateRateBtns()
+
+    -- Start / Stop button
+    local spamStartBtn = makeButton(spamCard, {
+        Size = UDim2.new(1, -24, 0, 28),
+        Position = UDim2.new(0, 12, 0, 148),
+        BackgroundColor3 = Colors.PurpleBtn,
+        Text = "▶  Start Spamming",
+        TextColor3 = Colors.Text,
+        TextSize = 12,
+        Font = Enum.Font.SourceSansBold,
+    })
+    makeUICorner(spamStartBtn, 7)
+    makeUIGradient(spamStartBtn, Colors.PurpleBtnHov, Colors.PurpleBtn, 135)
+    makeUIStroke(spamStartBtn, Colors.Purple, 1, 0.5)
+
+    local function refreshSpamBtn()
+        if Config.MessageSpammer then
+            spamStartBtn.Text = "■  Stop Spamming"
+            spamStartBtn.BackgroundColor3 = Color3.fromRGB(90, 20, 20)
+        else
+            spamStartBtn.Text = "▶  Start Spamming"
+            spamStartBtn.BackgroundColor3 = Colors.PurpleBtn
+        end
+    end
+
+    spamStartBtn.MouseButton1Click:Connect(function()
+        Config.MessageSpammer = not Config.MessageSpammer
+        DayiHub.SetToggle("MessageSpammer", Config.MessageSpammer)
+        refreshSpamBtn()
+    end)
+    refreshSpamBtn()
 end
 
-local function buildPremiumPage()
+function PageBuilders.Premium()
     local page = createPageContainer("Premium")
     createPageHeader(page, "👑", "Premium", "Exclusive features for premium members.", Colors.Purple)
 
@@ -3773,11 +4213,17 @@ local function buildPremiumPage()
     })
 
     createColorPickerRow(scroll, "🎨", "UI Accent Color", Colors.Purple,
-        {"Purple", "Blue", "Cyan", "Pink", "Green", "Amber", "Red", "Orange", "Lime", "Teal", "Sky", "Rose", "Emerald", "Rainbow"},
+        {"Purple", "Blue", "Cyan", "Pink", "Green", "Amber", "Red", "Orange", "Lime", "Teal", "Sky", "Rose", "Emerald",
+         "PurplePink", "CyberpunkGrad", "SunsetGrad", "NeonGrad", "Rainbow"},
         Config.RGBAccent and "Rainbow" or Config.AccentTheme,
         function(themeName)
             if themeName == "Rainbow" then
                 Config.RGBAccent = true
+                Config.AccentTheme = "Purple"
+                toggleRGBAccent()
+            elseif AccentThemes[themeName] and AccentThemes[themeName].gradient then
+                Config.RGBAccent = true
+                Config.AccentTheme = themeName
                 toggleRGBAccent()
             else
                 Config.RGBAccent = false
@@ -3786,35 +4232,6 @@ local function buildPremiumPage()
                     State.RGBConnection = nil
                 end
                 DayiHub.SetAccentTheme(themeName)
-            end
-        end)
-
-    -- Circle color picker (direct colors, not themes)
-    local circleColors = {
-        { name = "Cyan",   color = Color3.fromRGB(0, 220, 220) },
-        { name = "Red",    color = Color3.fromRGB(255, 60, 60) },
-        { name = "Green",  color = Color3.fromRGB(34, 197, 94) },
-        { name = "Pink",   color = Color3.fromRGB(236, 72, 153) },
-        { name = "Purple", color = Color3.fromRGB(160, 60, 255) },
-        { name = "Amber",  color = Color3.fromRGB(251, 191, 36) },
-        { name = "White",  color = Color3.fromRGB(255, 255, 255) },
-    }
-    local currentCircleColorName = "Cyan"
-    for _, c in ipairs(circleColors) do
-        if Config.CircleColor and c.color == Config.CircleColor then
-            currentCircleColorName = c.name
-            break
-        end
-    end
-    createColorPickerRow(scroll, "⭕", "Circle Color", Colors.Cyan,
-        {"Cyan", "Red", "Green", "Pink", "Purple", "Amber", "White"},
-        currentCircleColorName,
-        function(colorName)
-            for _, c in ipairs(circleColors) do
-                if c.name == colorName then
-                    DayiHub.SetCircleColor(c.color)
-                    break
-                end
             end
         end)
 
@@ -3948,7 +4365,7 @@ createColorPickerRow = function(parent, iconText, label, accentColor, themes, cu
     end
 end
 
-local function buildConfigsPage()
+function PageBuilders.Configs()
     local page = createPageContainer("Configs")
     createPageHeader(page, "🗂️", "Configs", "Save and restore your favorite hub settings.", Colors.Purple)
 
@@ -4171,7 +4588,7 @@ refreshConfigsPage = function()
     end
 end
 
-local function buildSettingsPage()
+function PageBuilders.Settings()
     local page = createPageContainer("Settings")
     createPageHeader(page, "⚙️", "Settings", "Customize your DAYI HUB experience.", Colors.TextDim)
 
@@ -4199,7 +4616,7 @@ local function buildSettingsPage()
     end)
 end
 
-local function buildChangelogPage()
+function PageBuilders.Changelog()
     local page = createPageContainer("Changelog")
     createPageHeader(page, "📝", "Changelog", "What's new in DAYI HUB.", Colors.Cyan)
 
@@ -4208,9 +4625,28 @@ local function buildChangelogPage()
 
     local updates = {
         {
+            version = "v11.6",
+            date = "2026-11-28",
+            badge = "NEW",
+            badgeColor = Colors.Green,
+            sections = {
+                { type = "added", items = {
+                    "Dedicated Shaders tab added with lighting presets (RTX Realistic, Cyberpunk, Golden Hour, Vibrant Fantasy, Moonlit Night)",
+                    "Custom post-processing controls: Sun Rays, Bloom, Depth of Field, Brightness, Contrast, Saturation sliders",
+                    "Dedicated Aimbot tab added to sidebar navigation",
+                    "Moved Aimbot, Mobile Aimbot, Show Circle, Circle Radius, Bind Key, Target, Smoothness, and Circle Color into the Aimbot tab",
+                    "Message Spammer feature added to Misc tab with customizable text and 1, 5, 10 msg/s rate options",
+                    "Auto Clicker start cooldown (0.5s) added to prevent accidental clicks upon activation",
+                }},
+                { type = "changed", items = {
+                    "Cleaned up Visual, Player, and Premium tabs by isolating combat and targeting settings into Aimbot",
+                }},
+            },
+        },
+        {
             version = "v11.5",
             date = "2026-09-10",
-            badge = "NEW",
+            badge = nil,
             badgeColor = Colors.Green,
             sections = {
                 { type = "added", items = {
@@ -4481,7 +4917,7 @@ local function buildChangelogPage()
     end
 end
 
-local function buildCreditsPage()
+function PageBuilders.Credits()
     local page = createPageContainer("Credits")
     createPageHeader(page, "🩷", "Credits", "The team behind DAYI HUB.", Colors.Pink)
 
@@ -4521,7 +4957,7 @@ local function buildCreditsPage()
         Size = UDim2.new(1, -60, 0, 16),
         Position = UDim2.new(0, 56, 0, 42),
         BackgroundTransparency = 1,
-        Text = "v11.5 — Premium Utility Hub",
+        Text = "Premium Utility Hub",
         TextColor3 = Colors.TextDim,
         TextSize = 12,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -4836,16 +5272,18 @@ buildPages = function()
         end
     end
 
-    safeBuild("Graphics",  buildGraphicsPage)
-    safeBuild("Visual",    buildVisualPage)
-    safeBuild("Player",    buildPlayerPage)
-    safeBuild("Premium",   buildPremiumPage)
-    safeBuild("Misc",      buildMiscPage)
-    safeBuild("Configs",   buildConfigsPage)
-    safeBuild("AI",  buildAIPage)
-    safeBuild("Settings",  buildSettingsPage)
-    safeBuild("Changelog", buildChangelogPage)
-    safeBuild("Credits",   buildCreditsPage)
+    safeBuild("Graphics",  PageBuilders.Graphics)
+    safeBuild("Shaders",   PageBuilders.Shaders)
+    safeBuild("Visual",    PageBuilders.Visual)
+    safeBuild("Aimbot",    PageBuilders.Aimbot)
+    safeBuild("Player",    PageBuilders.Player)
+    safeBuild("Premium",   PageBuilders.Premium)
+    safeBuild("Misc",      PageBuilders.Misc)
+    safeBuild("Configs",   PageBuilders.Configs)
+    safeBuild("AI",  PageBuilders.AI)
+    safeBuild("Settings",  PageBuilders.Settings)
+    safeBuild("Changelog", PageBuilders.Changelog)
+    safeBuild("Credits",   PageBuilders.Credits)
 
     -- Show default page
     if PageFrames["Graphics"] then
@@ -5491,10 +5929,136 @@ local function applyGrassOptimizer()
 end
 
 --==========================================================================
+-- SHADERS SYSTEM
+--==========================================================================
+local Shaders = {}
+function Shaders.getOrCreateShaderEffect(className, name)
+    local effect = Lighting:FindFirstChild(name)
+    if not effect then
+        effect = Instance.new(className)
+        effect.Name = name
+        effect.Parent = Lighting
+    end
+    return effect
+end
+
+function Shaders.removeShaderEffects()
+    for _, name in ipairs({"DAYI_Bloom", "DAYI_SunRays", "DAYI_ColorCorrection", "DAYI_DepthOfField"}) do
+        local eff = Lighting:FindFirstChild(name)
+        if eff then
+            pcall(function() eff:Destroy() end)
+        end
+    end
+end
+
+function Shaders.restoreOriginalLighting()
+    pcall(function()
+        if State.ShaderOriginals and State.ShaderOriginals.saved then
+            local o = State.ShaderOriginals
+            if o.Brightness ~= nil then Lighting.Brightness = o.Brightness end
+            if o.ClockTime ~= nil then Lighting.ClockTime = o.ClockTime end
+            if o.OutdoorAmbient ~= nil then Lighting.OutdoorAmbient = o.OutdoorAmbient end
+            if o.Ambient ~= nil then Lighting.Ambient = o.Ambient end
+            if o.ExposureCompensation ~= nil then Lighting.ExposureCompensation = o.ExposureCompensation end
+            State.ShaderOriginals = {}
+        end
+        Shaders.removeShaderEffects()
+    end)
+end
+
+function Shaders.saveOriginalLighting()
+    if not State.ShaderOriginals or not State.ShaderOriginals.saved then
+        State.ShaderOriginals = {
+            saved = true,
+            Brightness = Lighting.Brightness,
+            ClockTime = Lighting.ClockTime,
+            OutdoorAmbient = Lighting.OutdoorAmbient,
+            Ambient = Lighting.Ambient,
+            ExposureCompensation = Lighting.ExposureCompensation,
+        }
+    end
+end
+
+function Shaders.applyShaders()
+    pcall(function()
+        local hasPreset = Config.ShaderPreset and Config.ShaderPreset ~= "None"
+        local bVal = tonumber(Config.ShaderBrightness) or 0
+        local cVal = tonumber(Config.ShaderContrast) or 0
+        local sVal = tonumber(Config.ShaderSaturation) or 0
+        local hasColorAdjust = (math.abs(bVal) > 0.001) or (math.abs(cVal) > 0.001) or (math.abs(sVal) > 0.001)
+        local hasAnyShader = hasPreset or Config.ShaderBloom or Config.ShaderSunRays or Config.ShaderDepthOfField or hasColorAdjust
+
+        if not hasAnyShader then
+            Shaders.restoreOriginalLighting()
+            return
+        end
+
+        Shaders.saveOriginalLighting()
+
+        local bloom = Shaders.getOrCreateShaderEffect("BloomEffect", "DAYI_Bloom")
+        local sunrays = Shaders.getOrCreateShaderEffect("SunRaysEffect", "DAYI_SunRays")
+        local cc = Shaders.getOrCreateShaderEffect("ColorCorrectionEffect", "DAYI_ColorCorrection")
+        local dof = Shaders.getOrCreateShaderEffect("DepthOfFieldEffect", "DAYI_DepthOfField")
+
+        bloom.Enabled = Config.ShaderBloom == true
+        bloom.Intensity = tonumber(Config.ShaderBloomIntensity) or 0.6
+        bloom.Size = 24
+        bloom.Threshold = 0.8
+
+        sunrays.Enabled = Config.ShaderSunRays == true
+        sunrays.Intensity = tonumber(Config.ShaderSunRaysIntensity) or 0.3
+        sunrays.Spread = 0.85
+
+        cc.Enabled = hasPreset or hasColorAdjust
+        cc.Brightness = bVal
+        cc.Contrast = cVal
+        cc.Saturation = sVal
+        cc.TintColor = Color3.fromRGB(255, 255, 255)
+
+        dof.Enabled = Config.ShaderDepthOfField == true
+        dof.FarIntensity = 0.2
+        dof.FocusDistance = 30
+        dof.InFocusRadius = 25
+        dof.NearIntensity = 0.1
+
+        if Config.ShaderPreset == "RTX Realistic" then
+            cc.TintColor = Color3.fromRGB(255, 250, 245)
+            Lighting.Brightness = 2.2
+            Lighting.ExposureCompensation = 0.1
+        elseif Config.ShaderPreset == "Cyberpunk" then
+            bloom.Threshold = 0.4
+            bloom.Intensity = math.max(tonumber(Config.ShaderBloomIntensity) or 1.5, 1.5)
+            cc.TintColor = Color3.fromRGB(240, 220, 255)
+            Lighting.Brightness = 1.6
+            Lighting.ClockTime = 21
+            Lighting.OutdoorAmbient = Color3.fromRGB(50, 25, 80)
+        elseif Config.ShaderPreset == "Golden Hour" then
+            bloom.Threshold = 0.7
+            sunrays.Intensity = math.max(tonumber(Config.ShaderSunRaysIntensity) or 0.5, 0.5)
+            cc.TintColor = Color3.fromRGB(255, 220, 180)
+            Lighting.Brightness = 2.4
+            Lighting.ClockTime = 17.6
+            Lighting.OutdoorAmbient = Color3.fromRGB(150, 100, 60)
+        elseif Config.ShaderPreset == "Vibrant Fantasy" then
+            cc.TintColor = Color3.fromRGB(250, 255, 255)
+            Lighting.Brightness = 2.2
+            Lighting.OutdoorAmbient = Color3.fromRGB(140, 150, 160)
+        elseif Config.ShaderPreset == "Moonlit Night" then
+            bloom.Threshold = 0.5
+            cc.TintColor = Color3.fromRGB(190, 215, 255)
+            Lighting.Brightness = 1.2
+            Lighting.ClockTime = 0
+            Lighting.OutdoorAmbient = Color3.fromRGB(30, 45, 75)
+        end
+    end)
+end
+
+--==========================================================================
 -- ESP SYSTEM
 --==========================================================================
-local ESPGui = nil
-local function getESPGui()
+local ESPGui, CircleGui, CircleFrame, CircleStroke = nil, nil, nil, nil
+local ESP = {}
+function ESP.getESPGui()
     if ESPGui and ESPGui.Parent then return ESPGui end
     ESPGui = Instance.new("ScreenGui")
     ESPGui.Name = "DAYI_ESP_DRAW"
@@ -5503,12 +6067,12 @@ local function getESPGui()
     ESPGui.IgnoreGuiInset = true
     pcall(function() ESPGui.Parent = CoreGui end)
     if ESPGui.Parent == nil then
-        ESPGui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        ESPGui.Parent = _DE._dayiGetGui()
     end
     return ESPGui
 end
 
-local function createHighlight(player)
+function ESP.createHighlight(player)
     local hl = Instance.new("Highlight")
     hl.Name = "DAYI_ESP_HL_" .. player.Name
     hl.FillColor = Config.ESPColor or Color3.fromRGB(255, 0, 0)
@@ -5519,12 +6083,15 @@ local function createHighlight(player)
     hl.Adornee = player.Character
     hl.Enabled = Config.WallhackESP
     pcall(function() hl.Parent = CoreGui end)
+    if not hl.Parent then
+        pcall(function() hl.Parent = _DE._dayiGetGui() end)
+    end
     return hl
 end
 
 -- Box ESP: draws a 2D box around the player's character on screen
-local function createBoxESP(player)
-    local gui = getESPGui()
+function ESP.createBoxESP(player)
+    local gui = ESP.getESPGui()
     local box = Instance.new("Frame")
     box.Name = "DAYI_ESP_Box_" .. player.Name
     box.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
@@ -5574,7 +6141,7 @@ local function createBoxESP(player)
     return { box = box, stroke = stroke, corners = corners, healthBarBg = healthBarBg, healthBarFill = healthBarFill }
 end
 
-local function updateBoxESP(boxData, player)
+function ESP.updateBoxESP(boxData, player)
     if not boxData or not boxData.box or not boxData.box.Parent then return end
     local char = player.Character
     if not char or not isAlive(player) then
@@ -5668,15 +6235,15 @@ local function updateBoxESP(boxData, player)
     end
 end
 
-local function removeBoxESP(boxData)
+function ESP.removeBoxESP(boxData)
     if not boxData then return end
     if boxData.box then boxData.box:Destroy() end
     if boxData.healthBarBg then boxData.healthBarBg:Destroy() end
     if boxData.healthBarFill then boxData.healthBarFill:Destroy() end
 end
 
-local function createSkeletonESP(player)
-    local gui = getESPGui()
+function ESP.createSkeletonESP(player)
+    local gui = ESP.getESPGui()
     local folder = Instance.new("Folder")
     folder.Name = "DAYI_ESP_Skel_" .. player.Name
     folder.Parent = gui
@@ -5729,7 +6296,7 @@ local function createSkeletonESP(player)
     return folder, lines
 end
 
-local function updateSkeletonLines(lines, player)
+function ESP.updateSkeletonLines(lines, player)
     if not lines then return end
     local char = player.Character
     if not char then
@@ -5773,8 +6340,8 @@ local function updateSkeletonLines(lines, player)
     end
 end
 
-local function createNameESP(player)
-    local gui = getESPGui()
+function ESP.createNameESP(player)
+    local gui = ESP.getESPGui()
     local label = Instance.new("TextLabel")
     label.Name = "DAYI_ESP_Name_" .. player.Name
     label.BackgroundTransparency = 1
@@ -5791,7 +6358,7 @@ local function createNameESP(player)
     return label
 end
 
-local function updateNameESP(label, player)
+function ESP.updateNameESP(label, player)
     if not label or not label.Parent then return end
     local char = player.Character
     if not char or not isAlive(player) then
@@ -5818,17 +6385,17 @@ local function createESPForPlayer(player)
     local espData = {}
 
     if Config.WallhackESP then
-        espData.highlight = createHighlight(player)
-        espData.box = createBoxESP(player)
+        espData.highlight = ESP.createHighlight(player)
+        espData.box = ESP.createBoxESP(player)
     end
     if Config.SkeletonESP then
-        espData.skeleton, espData.skeletonLines = createSkeletonESP(player)
+        espData.skeleton, espData.skeletonLines = ESP.createSkeletonESP(player)
     end
     if Config.BoxESP and not espData.box then
-        espData.box = createBoxESP(player)
+        espData.box = ESP.createBoxESP(player)
     end
     if Config.NameESP then
-        espData.nameLabel = createNameESP(player)
+        espData.nameLabel = ESP.createNameESP(player)
     end
 
     State.ESPObjects[player] = espData
@@ -5838,7 +6405,7 @@ local function removeESPForPlayer(player)
     local espData = State.ESPObjects[player]
     if not espData then return end
     if espData.highlight then espData.highlight:Destroy() end
-    if espData.box then removeBoxESP(espData.box) end
+    if espData.box then ESP.removeBoxESP(espData.box) end
     if espData.skeleton then espData.skeleton:Destroy() end
     if espData.nameLabel then espData.nameLabel:Destroy() end
     State.ESPObjects[player] = nil
@@ -5871,21 +6438,21 @@ local function updateESP()
                 espData.highlight.Enabled = Config.WallhackESP
             end
             if espData.box and (Config.WallhackESP or Config.BoxESP) then
-                updateBoxESP(espData.box, player)
+                ESP.updateBoxESP(espData.box, player)
             elseif espData.box then
                 espData.box.box.Visible = false
                 espData.box.healthBarBg.Visible = false
                 espData.box.healthBarFill.Visible = false
             end
             if espData.skeletonLines and Config.SkeletonESP then
-                updateSkeletonLines(espData.skeletonLines, player)
+                ESP.updateSkeletonLines(espData.skeletonLines, player)
             elseif espData.skeletonLines then
                 for _, bone in ipairs(espData.skeletonLines) do
                     bone.line.Visible = false
                 end
             end
             if espData.nameLabel and Config.NameESP then
-                updateNameESP(espData.nameLabel, player)
+                ESP.updateNameESP(espData.nameLabel, player)
             elseif espData.nameLabel then
                 espData.nameLabel.Visible = false
             end
@@ -5904,7 +6471,9 @@ end
 -- AIMBOT
 --==========================================================================
 local function getClosestPlayer()
-    local closest, closestDist = nil, Config.FOVCheck and Config.CircleRadius or math.huge
+    local useCircle = Config.ShowCircle or Config.FOVCheck
+    local radius = Config.CircleRadius or 150
+    local closest, closestDist = nil, useCircle and radius or math.huge
     local viewportSize = Camera.ViewportSize
     local center = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
 
@@ -5916,8 +6485,8 @@ local function getClosestPlayer()
                     local screenPos, onScreen = Camera:WorldToViewportPoint(targetPart.Position)
                     if onScreen then
                         local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
-                        if Config.FOVCheck then
-                            if dist <= Config.CircleRadius and dist < closestDist then
+                        if useCircle then
+                            if dist <= radius and dist < closestDist then
                                 closestDist = dist
                                 closest = player
                             end
@@ -5994,9 +6563,6 @@ end
 --==========================================================================
 -- SHOW CIRCLE  (2D on-screen ring)
 --==========================================================================
-local CircleGui = nil
-local CircleFrame = nil
-local CircleStroke = nil
 
 local function getCircleGui()
     if CircleGui and CircleGui.Parent then return CircleGui end
@@ -6007,7 +6573,7 @@ local function getCircleGui()
     CircleGui.IgnoreGuiInset = true
     pcall(function() CircleGui.Parent = CoreGui end)
     if CircleGui.Parent == nil then
-        CircleGui.Parent = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        CircleGui.Parent = _DE._dayiGetGui()
     end
     return CircleGui
 end
@@ -6039,12 +6605,62 @@ end
 
 local function updateCircle()
     local frame = buildCircleFrame()
+    -- Stop any previous circle RGB loop
+    if State.CircleRGBConn then
+        State.CircleRGBConn:Disconnect()
+        State.CircleRGBConn = nil
+    end
     if Config.ShowCircle then
         local radius = Config.CircleRadius or 150
         frame.Size = UDim2.new(0, radius * 2, 0, radius * 2)
         frame.Position = UDim2.new(0.5, -radius, 0.5, -radius)
+        -- Determine stroke color / animation
+        local mode = Config.CircleColorMode or "Cyan"
+        local solidColors = {
+            Cyan   = Color3.fromRGB(0, 220, 220),
+            Red    = Color3.fromRGB(255, 60, 60),
+            Green  = Color3.fromRGB(34, 197, 94),
+            Pink   = Color3.fromRGB(236, 72, 153),
+            Purple = Color3.fromRGB(160, 60, 255),
+            Amber  = Color3.fromRGB(251, 191, 36),
+            White  = Color3.fromRGB(255, 255, 255),
+        }
+        local gradStops = {
+            PurplePink    = { Color3.fromRGB(160, 60, 255), Color3.fromRGB(236, 72, 153) },
+            NeonGrad      = { Color3.fromRGB(50, 255, 160), Color3.fromRGB(0, 220, 255) },
+            SunsetGrad    = { Color3.fromRGB(255, 80, 40), Color3.fromRGB(251, 191, 36), Color3.fromRGB(236, 72, 153) },
+            CyberpunkGrad = { Color3.fromRGB(0, 220, 255), Color3.fromRGB(160, 60, 255), Color3.fromRGB(0, 220, 180) },
+        }
         if CircleStroke then
-            CircleStroke.Color = Config.CircleColor or Color3.fromRGB(0, 220, 220)
+            if solidColors[mode] then
+                CircleStroke.Color = solidColors[mode]
+                Config.CircleColor = solidColors[mode]
+            elseif mode == "Rainbow" then
+                local hue = 0
+                State.CircleRGBConn = RunService.Heartbeat:Connect(function()
+                    hue = (hue + 0.004) % 1
+                    if CircleStroke and CircleStroke.Parent then
+                        CircleStroke.Color = Color3.fromHSV(hue, 1, 1)
+                    end
+                end)
+            elseif gradStops[mode] then
+                local stops = gradStops[mode]
+                local nStops = #stops
+                local t = 0
+                State.CircleRGBConn = RunService.Heartbeat:Connect(function()
+                    t = (t + 0.004) % 1
+                    local scaled = t * (nStops - 1)
+                    local idx = math.floor(scaled) + 1
+                    local alpha = scaled - math.floor(scaled)
+                    local c1 = stops[idx]
+                    local c2 = stops[math.min(idx + 1, nStops)]
+                    if CircleStroke and CircleStroke.Parent then
+                        CircleStroke.Color = c1:Lerp(c2, alpha)
+                    end
+                end)
+            else
+                CircleStroke.Color = Config.CircleColor or Color3.fromRGB(0, 220, 220)
+            end
         end
         frame.Visible = true
     else
@@ -6086,14 +6702,36 @@ toggleRGBAccent = function()
         return
     end
     if not (State.OuterStroke and State.OuterStroke.Parent) then return end
-    local hue = 0
-    State.RGBConnection = RunService.Heartbeat:Connect(function()
-        hue = (hue + (Config.RGBSpeed or 0.003)) % 1
-        local rgb = Color3.fromHSV(hue, 1, 1)
-        if State.OuterStroke and State.OuterStroke.Parent then
-            State.OuterStroke.Color = rgb
-        end
-    end)
+
+    local theme = AccentThemes[Config.AccentTheme or "Purple"]
+    -- Gradient themes: lerp between gradient stops
+    if theme and theme.gradient then
+        local stops = theme.gradient
+        local nStops = #stops
+        local t = 0
+        State.RGBConnection = RunService.Heartbeat:Connect(function()
+            t = (t + (Config.RGBSpeed or 0.003)) % 1
+            local scaled = t * (nStops - 1)
+            local idx = math.floor(scaled) + 1
+            local alpha = scaled - math.floor(scaled)
+            local c1 = stops[idx]
+            local c2 = stops[math.min(idx + 1, nStops)]
+            local rgb = c1:Lerp(c2, alpha)
+            if State.OuterStroke and State.OuterStroke.Parent then
+                State.OuterStroke.Color = rgb
+            end
+        end)
+    else
+        -- Full rainbow
+        local hue = 0
+        State.RGBConnection = RunService.Heartbeat:Connect(function()
+            hue = (hue + (Config.RGBSpeed or 0.003)) % 1
+            local rgb = Color3.fromHSV(hue, 1, 1)
+            if State.OuterStroke and State.OuterStroke.Parent then
+                State.OuterStroke.Color = rgb
+            end
+        end)
+    end
 end
 
 local function setupBunnyHop()
@@ -6156,48 +6794,6 @@ local function setupAutoJump()
     task.defer(jumpIfGrounded)
 end
 
-local function performAutoClick(mouse)
-    local cursorPosition = Vector2.new(mouse.X, mouse.Y)
-
-    -- Executors that expose mouse1click provide the most reliable input path.
-    if type(mouse1click) == "function" then
-        local ok = pcall(function()
-            mouse1click()
-        end)
-        if ok then return true end
-    end
-
-    -- Fall back to Roblox's virtual input service when the executor exposes it.
-    if VirtualInputManager then
-        local ok = pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(
-                cursorPosition.X,
-                cursorPosition.Y,
-                0,
-                true,
-                game,
-                0
-            )
-            VirtualInputManager:SendMouseButtonEvent(
-                cursorPosition.X,
-                cursorPosition.Y,
-                0,
-                false,
-                game,
-                0
-            )
-        end)
-        if ok then return true end
-    end
-
-    -- VirtualUser remains a compatibility fallback for older environments.
-    local currentCamera = Workspace.CurrentCamera or Camera
-    return pcall(function()
-        VirtualUser:Button1Down(cursorPosition, currentCamera.CFrame)
-        VirtualUser:Button1Up(cursorPosition, currentCamera.CFrame)
-    end)
-end
-
 local function setupAutoClicker()
     if State.AutoClickerConnection then
         State.AutoClickerConnection:Disconnect()
@@ -6205,11 +6801,22 @@ local function setupAutoClicker()
     end
     if not Config.AutoClicker then return end
 
+    local startedAt = os.clock()
     local mouse = LocalPlayer:GetMouse()
     local lastClickAt = 0
+    local clickInProgress = false
+    local inputWarningShown = false
+    if type(mouse1click) ~= "function" then
+        pcall(function()
+            VirtualUser:CaptureController()
+        end)
+    end
+
     State.AutoClickerConnection = RunService.Heartbeat:Connect(function()
         if not Config.AutoClicker then return end
+        if os.clock() - startedAt < 0.5 then return end
         if UserInputService:GetFocusedTextBox() then return end
+        if clickInProgress then return end
 
         local interval = math.clamp(
             tonumber(Config.AutoClickerInterval) or 120,
@@ -6220,7 +6827,75 @@ local function setupAutoClicker()
         if now - lastClickAt < interval then return end
         lastClickAt = now
 
-        performAutoClick(mouse)
+        local currentCamera = Workspace.CurrentCamera or Camera
+        local cursorPosition = Vector2.new(mouse.X, mouse.Y)
+        local cameraCFrame = currentCamera and currentCamera.CFrame
+        if not cameraCFrame then return end
+
+        clickInProgress = true
+        task.spawn(function()
+            local clickOk = false
+            if type(mouse1click) == "function" then
+                clickOk = pcall(function()
+                    mouse1click()
+                end)
+            end
+
+            if not clickOk then
+                local downOk = pcall(function()
+                    VirtualUser:Button1Down(cursorPosition, cameraCFrame)
+                end)
+                if downOk then
+                    task.wait(0.035)
+                end
+
+                local upOk = pcall(function()
+                    VirtualUser:Button1Up(cursorPosition, cameraCFrame)
+                end)
+                clickOk = downOk and upOk
+            end
+
+            clickInProgress = false
+
+            if not clickOk and not inputWarningShown then
+                inputWarningShown = true
+                notify("Auto Clicker", "No available input method was accepted by this runtime.", 4)
+            end
+        end)
+    end)
+end
+
+local function setupMessageSpammer()
+    if State.MessageSpammerConn then
+        task.cancel(State.MessageSpammerConn)
+        State.MessageSpammerConn = nil
+    end
+    if not Config.MessageSpammer then return end
+
+    local rate = math.clamp(tonumber(Config.SpamRate) or 1, 1, 10)
+    local interval = 1 / rate
+
+    State.MessageSpammerConn = task.spawn(function()
+        while Config.MessageSpammer do
+            local msg = tostring(Config.SpamMessage or "")
+            if msg ~= "" then
+                -- Roblox chat send: try TextChatService first, fallback to deprecated Chat service
+                local ok = pcall(function()
+                    local tcs = game:GetService("TextChatService")
+                    local general = tcs.TextChannels:FindFirstChild("RBXGeneral")
+                        or tcs.TextChannels:FindFirstChildOfClass("TextChannel")
+                    if general then
+                        general:SendAsync(msg)
+                    end
+                end)
+                if not ok then
+                    pcall(function()
+                        game:GetService("Players").LocalPlayer:Chat(msg)
+                    end)
+                end
+            end
+            task.wait(interval)
+        end
     end)
 end
 
@@ -6510,6 +7185,7 @@ function DayiHub.SetToggle(name, value)
     elseif name == "BunnyHop" then setupBunnyHop()
     elseif name == "AutoJump" then setupAutoJump()
     elseif name == "AutoClicker" then setupAutoClicker()
+    elseif name == "MessageSpammer" then setupMessageSpammer()
     elseif name == "InfiniteJump" then setupInfiniteJump() applyJumpPower()
     elseif name == "FlyMode" then toggleFly()
     elseif name == "Noclip" then toggleNoclip()
@@ -6519,6 +7195,8 @@ function DayiHub.SetToggle(name, value)
         else
             clearBackgroundParticles()
         end
+    elseif name == "ShaderBloom" or name == "ShaderSunRays" or name == "ShaderDepthOfField" then
+        Shaders.applyShaders()
     end
 end
 
@@ -6544,7 +7222,69 @@ function DayiHub.SetSlider(name, value)
         if MainFrameScale then
             MainFrameScale.Scale = (value / 100) * MobileUIScale
         end
+    elseif name == "ShaderBloomIntensity" or name == "ShaderSunRaysIntensity" or name == "ShaderBrightness" or name == "ShaderContrast" or name == "ShaderSaturation" then
+        Shaders.applyShaders()
     end
+end
+
+function DayiHub.SetShaderPreset(preset)
+    Config.ShaderPreset = preset
+    if preset == "RTX Realistic" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.6
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.3
+        Config.ShaderBrightness = 0.05
+        Config.ShaderContrast = 0.15
+        Config.ShaderSaturation = 0.2
+        Config.ShaderDepthOfField = false
+    elseif preset == "Cyberpunk" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 1.8
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.35
+        Config.ShaderBrightness = 0.08
+        Config.ShaderContrast = 0.35
+        Config.ShaderSaturation = 0.45
+        Config.ShaderDepthOfField = false
+    elseif preset == "Golden Hour" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.7
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.65
+        Config.ShaderBrightness = 0.08
+        Config.ShaderContrast = 0.2
+        Config.ShaderSaturation = 0.3
+        Config.ShaderDepthOfField = false
+    elseif preset == "Vibrant Fantasy" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.6
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.3
+        Config.ShaderBrightness = 0.05
+        Config.ShaderContrast = 0.2
+        Config.ShaderSaturation = 0.55
+        Config.ShaderDepthOfField = false
+    elseif preset == "Moonlit Night" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.8
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.4
+        Config.ShaderBrightness = -0.05
+        Config.ShaderContrast = 0.25
+        Config.ShaderSaturation = -0.1
+        Config.ShaderDepthOfField = true
+    elseif preset == "None" then
+        Config.ShaderBloom = false
+        Config.ShaderSunRays = false
+        Config.ShaderDepthOfField = false
+        Config.ShaderBrightness = 0.0
+        Config.ShaderContrast = 0.0
+        Config.ShaderSaturation = 0.0
+        Shaders.restoreOriginalLighting()
+        return
+    end
+    Shaders.applyShaders()
 end
 
 function DayiHub.SetBindKey(keyName)
@@ -6571,8 +7311,21 @@ function DayiHub.SetAccentTheme(themeName)
     notify("DAYI HUB", "UI color changed to " .. themeName .. ".", 3)
 end
 
-function DayiHub.SetCircleColor(color)
-    Config.CircleColor = color
+function DayiHub.SetCircleColor(colorName)
+    Config.CircleColorMode = colorName or "Cyan"
+    -- Solid colors — also set Config.CircleColor for legacy reads
+    local solidColors = {
+        Cyan   = Color3.fromRGB(0, 220, 220),
+        Red    = Color3.fromRGB(255, 60, 60),
+        Green  = Color3.fromRGB(34, 197, 94),
+        Pink   = Color3.fromRGB(236, 72, 153),
+        Purple = Color3.fromRGB(160, 60, 255),
+        Amber  = Color3.fromRGB(251, 191, 36),
+        White  = Color3.fromRGB(255, 255, 255),
+    }
+    if solidColors[colorName] then
+        Config.CircleColor = solidColors[colorName]
+    end
     updateCircle()
 end
 
@@ -6586,20 +7339,14 @@ getgenv().DayiHub = DayiHub
 -- INIT
 --==========================================================================
 showWarningUI = function(onAccept, onClose)
-    local oldWarn = CoreGui:FindFirstChild("DAYI_HUB_WARNING")
-    if oldWarn then oldWarn:Destroy() end
-    local oldWarn2 = LocalPlayer.PlayerGui:FindFirstChild("DAYI_HUB_WARNING")
-    if oldWarn2 then oldWarn2:Destroy() end
+    _DE._dayiDel("DAYI_HUB_WARNING")
 
     local warnGui = Instance.new("ScreenGui")
     warnGui.Name = "DAYI_HUB_WARNING"
     warnGui.ResetOnSpawn = false
     warnGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     warnGui.IgnoreGuiInset = true
-    pcall(function() warnGui.Parent = CoreGui end)
-    if warnGui.Parent == nil then
-        warnGui.Parent = LocalPlayer.PlayerGui
-    end
+    warnGui.Parent = _DE._dayiGetGui()
 
     local alive = true
     local animConns = {}
@@ -7345,18 +8092,14 @@ end
 -- FIRST LAUNCH ONBOARDING
 --==========================================================================
 showOnboarding = function(onComplete)
-    local oldOb = CoreGui:FindFirstChild("DAYI_HUB_ONBOARDING")
-    if oldOb then oldOb:Destroy() end
+    _DE._dayiDel("DAYI_HUB_ONBOARDING")
 
     local obGui = Instance.new("ScreenGui")
     obGui.Name = "DAYI_HUB_ONBOARDING"
     obGui.ResetOnSpawn = false
     obGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     obGui.IgnoreGuiInset = true
-    pcall(function() obGui.Parent = CoreGui end)
-    if obGui.Parent == nil then
-        obGui.Parent = LocalPlayer.PlayerGui
-    end
+    obGui.Parent = _DE._dayiGetGui()
 
     local alive = true
     local animThreads = {}
@@ -7694,7 +8437,7 @@ showOnboarding = function(onComplete)
         {
             icon = "🔥",
             title = "DAYI HUB",
-            subtitle = "v11.5 — Premium Utility Hub",
+            subtitle = "Premium Utility Hub",
             body = "Thanks for installing DAYI HUB! This quick tour will show you the essentials. You can always replay this intro from Settings.",
             accent = Colors.Purple,
         },
@@ -7852,20 +8595,14 @@ showOnboarding = function(onComplete)
 end
 
 local function showLoadingScreen(onComplete)
-    local oldLoad = CoreGui:FindFirstChild("DAYI_HUB_LOADING")
-    if oldLoad then oldLoad:Destroy() end
-    local oldLoad2 = LocalPlayer.PlayerGui:FindFirstChild("DAYI_HUB_LOADING")
-    if oldLoad2 then oldLoad2:Destroy() end
+    _DE._dayiDel("DAYI_HUB_LOADING")
 
     local loadGui = Instance.new("ScreenGui")
     loadGui.Name = "DAYI_HUB_LOADING"
     loadGui.ResetOnSpawn = false
     loadGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     loadGui.IgnoreGuiInset = true
-    pcall(function() loadGui.Parent = CoreGui end)
-    if loadGui.Parent == nil then
-        loadGui.Parent = LocalPlayer.PlayerGui
-    end
+    loadGui.Parent = _DE._dayiGetGui()
 
     local alive = true
     local animThreads = {}
@@ -8559,10 +9296,7 @@ local function showWelcomeBackNotification(onComplete)
     notifGui.ResetOnSpawn = false
     notifGui.IgnoreGuiInset = true
     notifGui.DisplayOrder = 999
-    pcall(function() notifGui.Parent = CoreGui end)
-    if notifGui.Parent then
-        notifGui.Parent = LocalPlayer.PlayerGui
-    end
+    notifGui.Parent = _DE._dayiGetGui()
 
     local card = makeFrame(notifGui, {
         Size = UDim2.new(0, 360, 0, 72),
@@ -8644,15 +9378,13 @@ end
 -- DEVICE SELECTOR
 --==========================================================================
 local function showDeviceSelector(onComplete)
+    _DE._dayiDel("DAYI_DeviceSelector")
     local selectorGui = Instance.new("ScreenGui")
     selectorGui.Name = "DAYI_DeviceSelector"
     selectorGui.ResetOnSpawn = false
     selectorGui.IgnoreGuiInset = true
     selectorGui.DisplayOrder = 9999
-    pcall(function() selectorGui.Parent = CoreGui end)
-    if selectorGui.Parent == nil then
-        selectorGui.Parent = LocalPlayer.PlayerGui
-    end
+    selectorGui.Parent = _DE._dayiGetGui()
 
     local bg = makeFrame(selectorGui, {
         Size = UDim2.new(1, 0, 1, 0),
@@ -8789,6 +9521,62 @@ local function showDeviceSelector(onComplete)
     }):Play()
 end
 
+local function buildMainUI()
+    buildGUI()
+    buildPages()
+
+    if MainFrameScale then
+        local targetScale = MobileUIScale
+        MainFrameScale.Scale = targetScale * 0.85
+        TweenService:Create(MainFrameScale, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = targetScale}):Play()
+    end
+
+    pcall(applyUnlimitedZoom)
+    pcall(applyFPSBooster)
+    pcall(applyCutsceneRemover)
+    pcall(refreshAllESP)
+    pcall(startESPUpdater)
+    pcall(toggleAimbot)
+    pcall(toggleMobileAimbot)
+    pcall(updateCircle)
+    pcall(startCircleUpdater)
+    pcall(applyWalkSpeed)
+    pcall(applyCameraFOV)
+    pcall(setupBunnyHop)
+    pcall(setupAutoJump)
+    pcall(setupInfiniteJump)
+    pcall(applyJumpPower)
+    pcall(toggleFly)
+    pcall(toggleNoclip)
+    pcall(setupBindKey)
+    pcall(setupUIToggle)
+    pcall(setupPlayerEvents)
+
+    pcall(function()
+        if LocalPlayer.Character then onCharacterAdded(LocalPlayer.Character) end
+        LocalPlayer.CharacterAdded:Connect(onCharacterAdded)
+    end)
+    pcall(function()
+        Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+            Camera = Workspace.CurrentCamera
+        end)
+    end)
+
+    pcall(function() applyAccentTheme(Config.AccentTheme) end)
+    pcall(toggleRGBAccent)
+
+    local planInfo = PlanDisplay[UserPlan] or PlanDisplay.free
+    local toggleHint = IsMobileDevice
+        and "Tap the DAYI logo button to toggle UI."
+        or ("Press " .. Config.UIToggleKey .. " to toggle UI.")
+    notify("DAYI HUB v11.5", "Loaded (" .. planInfo.label .. ")! " .. toggleHint, 4)
+    task.delay(2, function()
+        notify("Don't forget to join Discord server", "discord.gg/QFwWBWM2j", 6)
+    end)
+    print("[DAYI HUB] v11.5 loaded. Press " .. Config.UIToggleKey .. " to toggle UI.")
+    print("[DAYI HUB] Discord: discord.gg/QFwWBWM2j")
+end
+
 local function init()
     -- Read plan from key system
     if _G.DAYI_HUB_PLAN then
@@ -8815,77 +9603,28 @@ local function init()
     Config.ParticleLevel = 60
     Config.RGBSpeed = 0.003
 
-    State.OriginalZoomMax = LocalPlayer.CameraMaxZoomDistance
-    State.OriginalZoomMin = LocalPlayer.CameraMinZoomDistance
-    local hum = getHumanoid(LocalPlayer)
-    if hum then
-        State.OriginalWalkSpeed = hum.WalkSpeed
-        State.OriginalJumpPower = hum.JumpPower
-    end
-
-    local function buildMainUI()
-        buildGUI()
-        buildPages()
-
-        if MainFrameScale then
-            local targetScale = MobileUIScale
-            MainFrameScale.Scale = targetScale * 0.85
-            TweenService:Create(MainFrameScale, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = targetScale}):Play()
+    pcall(function()
+        State.OriginalZoomMax = LocalPlayer.CameraMaxZoomDistance
+        State.OriginalZoomMin = LocalPlayer.CameraMinZoomDistance
+    end)
+    pcall(function()
+        local hum = getHumanoid(LocalPlayer)
+        if hum then
+            State.OriginalWalkSpeed = hum.WalkSpeed
+            State.OriginalJumpPower = hum.JumpPower
         end
-
-        -- Apply defaults
-        applyUnlimitedZoom()
-        applyFPSBooster()
-        applyCutsceneRemover()
-        refreshAllESP()
-        startESPUpdater()
-        toggleAimbot()
-        toggleMobileAimbot()
-        updateCircle()
-        startCircleUpdater()
-        applyWalkSpeed()
-        applyCameraFOV()
-        setupBunnyHop()
-        setupAutoJump()
-        setupInfiniteJump()
-        applyJumpPower()
-        toggleFly()
-        toggleNoclip()
-        setupBindKey()
-        setupUIToggle()
-        setupPlayerEvents()
-
-        if LocalPlayer.Character then
-            onCharacterAdded(LocalPlayer.Character)
-        end
-        LocalPlayer.CharacterAdded:Connect(onCharacterAdded)
-
-        Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-            Camera = Workspace.CurrentCamera
-        end)
-
-        applyAccentTheme(Config.AccentTheme)
-        toggleRGBAccent()
-        local planInfo = PlanDisplay[UserPlan] or PlanDisplay.free
-        local toggleHint = IsMobileDevice
-            and "Tap the DAYI logo button to toggle UI."
-            or ("Press " .. Config.UIToggleKey .. " to toggle UI.")
-        notify("DAYI HUB v11.5", "Loaded (" .. planInfo.label .. ")! " .. toggleHint, 4)
-        task.delay(2, function()
-            notify("Don't forget to join Discord server", "discord.gg/QFwWBWM2j", 6)
-        end)
-        print("[DAYI HUB] v11.5 loaded. Press " .. Config.UIToggleKey .. " to toggle UI.")
-        print("[DAYI HUB] Discord: discord.gg/QFwWBWM2j")
-    end
+    end)
 
     local function continueAfterLoading()
         if Config.FirstLaunch then
-            showOnboarding(buildMainUI)
+            showOnboarding(function()
+                Config.FirstLaunch = false
+                saveConfig()
+                buildMainUI()
+            end)
         else
             buildMainUI()
-            task.delay(0.5, function()
-                showWelcomeBackNotification()
-            end)
+            task.delay(0.5, showWelcomeBackNotification)
         end
     end
 
