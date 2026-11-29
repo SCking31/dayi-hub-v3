@@ -1,6 +1,6 @@
 --[[
 ══════════════════════════════════════════════════════════════════════════════
-    DAYI SCRIPT HUB v11.6
+    DAYI SCRIPT HUB v11.5
     Premium Utility Hub
     Owner & Developer: syfix
     Discord: discord.gg/dayikey
@@ -107,10 +107,27 @@ local Config = {
     ShaderContrast     = 0.0,
     ShaderSaturation   = 0.0,
     ShaderDepthOfField = false,
+    ShaderReflections  = false,
+    ShaderReflectionIntensity = 0.45,
+    ShaderSunGlare     = 0.4,
+    ShaderCustomTime   = false,
+    ShaderClockTime    = 14.0,
+    ShaderAtmosphere   = false,
+    ShaderAtmoDensity  = 0.25,
+    ShaderAtmoHaze     = 1.5,
+    ShaderDOFIntensity = 0.25,
+    ShaderDOFFocus     = 35,
+    ShaderTint         = "Natural",
+    ShaderShadowSoftness = 0.2,
+    ShaderSky          = "Default",
+    ShaderAmbientBoost = 0.0,
+    ShaderFogEnabled   = false,
+    ShaderFogEnd       = 600,
     WallhackESP        = false,
     SkeletonESP        = false,
     BoxESP             = false,
     NameESP            = false,
+    ESPMaxDistance     = 500,
     Aimbot             = false,
     MobileAimbot      = false,
     BindKey            = "None",
@@ -121,6 +138,12 @@ local Config = {
     CircleRadius       = 150,
     CircleColor        = Color3.fromRGB(0, 220, 220),
     CircleColorMode    = "Cyan",  -- solid name or "Rainbow"/"PurplePink"/"NeonGrad"/"SunsetGrad"/"CyberpunkGrad"
+    CrosshairEnabled   = false,
+    CrosshairShape     = "Cross", -- "Cross", "Dot", "Square", "Circle"
+    CrosshairColorMode = "White",
+    CrosshairSize      = 16,
+    CrosshairThickness = 2,
+    CrosshairGap       = 4,
     SpeedHack          = false,
     WalkSpeed          = 16,
     BunnyHop           = false,
@@ -349,6 +372,9 @@ local State = {
     GodModeConnection   = nil,
     AntiRagdollConn     = nil,
     CircleRGBConn     = nil,
+    CrosshairGui        = nil,
+    CrosshairContainer  = nil,
+    CrosshairRGBConn    = nil,
     BindKeyDown         = false,
     ESPUpdateConnection = nil,
     OriginalWalkSpeed   = 16,
@@ -357,6 +383,9 @@ local State = {
     OriginalZoomMin     = 0.5,
     LightingBackup      = {},
     ShaderOriginals     = {},
+    ReflectionBackup    = {},
+    ReflectionLightingBackup = {},
+    ReflectionConnection = nil,
     TextureBackup       = {},
     WaterBackup          = {},
     GrassBackup         = {},
@@ -1170,7 +1199,7 @@ end
 --==========================================================================
 -- SLIDER ROW
 --==========================================================================
-local function createSliderRow(parent, iconText, label, min, max, defaultVal, accentColor, onChange)
+local function createSliderRow(parent, iconText, label, min, max, defaultVal, accentColor, onChange, formatValue)
     local row = makeFrame(parent, {
         Size = UDim2.new(1, 0, 0, 74),
         BackgroundColor3 = Colors.Card,
@@ -1208,7 +1237,7 @@ local function createSliderRow(parent, iconText, label, min, max, defaultVal, ac
         Size = UDim2.new(1, -30, 0, 20),
         Position = UDim2.new(0, 64, 0, 10),
         BackgroundTransparency = 1,
-        Text = label .. ": " .. tostring(defaultVal),
+        Text = label .. ": " .. (formatValue and formatValue(defaultVal) or tostring(defaultVal)),
         TextColor3 = Colors.Text,
         TextSize = 13,
         TextXAlignment = Enum.TextXAlignment.Left,
@@ -1252,7 +1281,7 @@ local function createSliderRow(parent, iconText, label, min, max, defaultVal, ac
         Size = UDim2.new(0, 30, 0, 14),
         Position = UDim2.new(1, -30, 0, 48),
         BackgroundTransparency = 1,
-        Text = tostring(max),
+        Text = formatValue and (max >= 999 and "999+" or formatValue(max)) or tostring(max),
         TextColor3 = Colors.TextDim,
         TextSize = 10,
         TextXAlignment = Enum.TextXAlignment.Right,
@@ -1277,7 +1306,7 @@ local function createSliderRow(parent, iconText, label, min, max, defaultVal, ac
         local normalized = math.clamp((val - min) / (max - min), 0, 1)
         fill.Size = UDim2.new(normalized, 0, 1, 0)
         knob.Position = UDim2.new(normalized, -7, 0.5, -7)
-        valLabel.Text = label .. ": " .. tostring(val)
+        valLabel.Text = label .. ": " .. (formatValue and formatValue(val) or tostring(val))
         if onChange then onChange(val) end
     end
 
@@ -3744,8 +3773,11 @@ function PageBuilders.Shaders()
     local scroll = createScrollContent(page, 52)
     makeUIListLayout(scroll, 6)
 
-    createDropdownRow(scroll, "✨", "Shader Preset", {"None", "RTX Realistic", "Cyberpunk", "Golden Hour", "Vibrant Fantasy", "Moonlit Night"}, Config.ShaderPreset or "None", Colors.Purple, function(preset)
+    createDropdownRow(scroll, "✨", "Shader Preset", {"None", "RTX Realistic", "Cyberpunk", "Golden Hour", "Vibrant Fantasy", "Moonlit Night", "Sunset Retro", "Arctic Frost", "Cinematic Noir"}, Config.ShaderPreset or "None", Colors.Purple, function(preset)
         DayiHub.SetShaderPreset(preset)
+    end)
+    createSliderRow(scroll, "🌤️", "RTX Sun Glare (Güneş Yansıması)", 0.0, 2.0, Config.ShaderSunGlare or 0.4, Colors.Amber, function(val)
+        DayiHub.SetSlider("ShaderSunGlare", val)
     end)
 
     createToggleRow(scroll, "☀️", "Sun Rays", Colors.Amber, Config.ShaderSunRays, function(on)
@@ -3764,6 +3796,58 @@ function PageBuilders.Shaders()
 
     createToggleRow(scroll, "🎬", "Depth of Field (Blur)", Colors.Pink, Config.ShaderDepthOfField, function(on)
         DayiHub.SetToggle("ShaderDepthOfField", on)
+    end)
+    createSliderRow(scroll, "🎬", "DOF Blur Intensity", 0.05, 1.0, Config.ShaderDOFIntensity or 0.25, Colors.Pink, function(val)
+        DayiHub.SetSlider("ShaderDOFIntensity", val)
+    end)
+    createSliderRow(scroll, "🎬", "DOF Focus Distance", 5, 150, Config.ShaderDOFFocus or 35, Colors.Pink, function(val)
+        DayiHub.SetSlider("ShaderDOFFocus", val)
+    end)
+
+    createToggleRow(scroll, "🌫️", "Atmosphere & Haze", Colors.Cyan, Config.ShaderAtmosphere, function(on)
+        DayiHub.SetToggle("ShaderAtmosphere", on)
+    end)
+    createSliderRow(scroll, "🌫️", "Atmosphere Density", 0.0, 0.8, Config.ShaderAtmoDensity or 0.25, Colors.Cyan, function(val)
+        DayiHub.SetSlider("ShaderAtmoDensity", val)
+    end)
+    createSliderRow(scroll, "🌫️", "Atmosphere Haze", 0.0, 5.0, Config.ShaderAtmoHaze or 1.5, Colors.Cyan, function(val)
+        DayiHub.SetSlider("ShaderAtmoHaze", val)
+    end)
+
+    createToggleRow(scroll, "🕒", "Custom Time of Day", Colors.Amber, Config.ShaderCustomTime, function(on)
+        DayiHub.SetToggle("ShaderCustomTime", on)
+    end)
+    createSliderRow(scroll, "🕒", "Clock Time (Saat)", 0.0, 24.0, Config.ShaderClockTime or 14.0, Colors.Amber, function(val)
+        DayiHub.SetSlider("ShaderClockTime", val)
+    end)
+
+    createDropdownRow(scroll, "🎨", "Color Tint", {"Natural", "Warm Golden", "Cool Blue", "Cyber Violet", "Emerald", "Noir Mono"}, Config.ShaderTint or "Natural", Colors.Purple, function(val)
+        Config.ShaderTint = val
+        Shaders.applyShaders()
+    end)
+    createSliderRow(scroll, "🌑", "Shadow Softness", 0.0, 1.0, Config.ShaderShadowSoftness or 0.2, Colors.Purple, function(val)
+        DayiHub.SetSlider("ShaderShadowSoftness", val)
+    end)
+
+    createDropdownRow(scroll, "🌌", "Skybox Theme", {"Default", "Clear Blue", "Golden Sunset", "Purple Nebula", "Starry Night"}, Config.ShaderSky or "Default", Colors.Cyan, function(val)
+        Config.ShaderSky = val
+        Shaders.applyShaders()
+    end)
+    createSliderRow(scroll, "🌗", "Ambient Light Boost", 0.0, 1.0, Config.ShaderAmbientBoost or 0.0, Colors.Amber, function(val)
+        DayiHub.SetSlider("ShaderAmbientBoost", val)
+    end)
+    createToggleRow(scroll, "🌁", "Depth Fog (Derinlik Sisi)", Colors.Purple, Config.ShaderFogEnabled, function(on)
+        DayiHub.SetToggle("ShaderFogEnabled", on)
+    end)
+    createSliderRow(scroll, "🌁", "Fog Distance", 100, 2500, Config.ShaderFogEnd or 600, Colors.Purple, function(val)
+        DayiHub.SetSlider("ShaderFogEnd", val)
+    end)
+
+    createToggleRow(scroll, "🪞", "Ground Reflections (RTX)", Colors.Cyan, Config.ShaderReflections, function(on)
+        DayiHub.SetToggle("ShaderReflections", on)
+    end)
+    createSliderRow(scroll, "🪞", "Ground Reflection (Yer Yansıması)", 0.1, 0.95, Config.ShaderReflectionIntensity or 0.45, Colors.Cyan, function(val)
+        DayiHub.SetSlider("ShaderReflectionIntensity", val)
     end)
 
     createSliderRow(scroll, "💡", "Brightness", -0.5, 0.5, Config.ShaderBrightness or 0.0, Colors.Purple, function(val)
@@ -3845,12 +3929,7 @@ function PageBuilders.Aimbot()
     }
     -- For the swatch display we need AccentThemes entries for gradient names
     -- Inject solid-only entries into AccentThemes so createColorPickerRow can render them
-    if not AccentThemes["Cyan"] then
-        AccentThemes["Cyan"]   = { main = Color3.fromRGB(0, 220, 220) }
-        AccentThemes["Red"]    = { main = Color3.fromRGB(255, 60, 60) }
-        AccentThemes["Green"]  = { main = Color3.fromRGB(34, 197, 94) }
-        AccentThemes["Pink"]   = { main = Color3.fromRGB(236, 72, 153) }
-        AccentThemes["Amber"]  = { main = Color3.fromRGB(251, 191, 36) }
+    if not AccentThemes["White"] then
         AccentThemes["White"]  = { main = Color3.fromRGB(255, 255, 255) }
     end
     createColorPickerRow(scroll, "⭕", "Circle Color", Colors.Cyan,
@@ -3858,6 +3937,31 @@ function PageBuilders.Aimbot()
         Config.CircleColorMode or "Cyan",
         function(colorName)
             DayiHub.SetCircleColor(colorName)
+        end)
+
+    -- Crosshair Overlay
+    createToggleRow(scroll, "➕", "Crosshair Overlay", Colors.Cyan, Config.CrosshairEnabled, function(on)
+        DayiHub.SetToggle("CrosshairEnabled", on)
+    end)
+    createDropdownRow(scroll, "➕", "Crosshair Shape", {"Cross", "Dot", "Square", "Circle"}, Config.CrosshairShape or "Cross", Colors.Cyan, function(val)
+        Config.CrosshairShape = val
+        updateCrosshair()
+    end)
+    createSliderRow(scroll, "📐", "Crosshair Size", 4, 60, Config.CrosshairSize or 16, Colors.Cyan, function(val)
+        DayiHub.SetSlider("CrosshairSize", val)
+    end)
+    createSliderRow(scroll, "📐", "Crosshair Thickness", 1, 8, Config.CrosshairThickness or 2, Colors.Cyan, function(val)
+        DayiHub.SetSlider("CrosshairThickness", val)
+    end)
+    createSliderRow(scroll, "📐", "Crosshair Gap", 0, 20, Config.CrosshairGap or 4, Colors.Cyan, function(val)
+        DayiHub.SetSlider("CrosshairGap", val)
+    end)
+    createColorPickerRow(scroll, "➕", "Crosshair Color", Colors.Cyan,
+        circleColorAllNames,
+        Config.CrosshairColorMode or "White",
+        function(colorName)
+            Config.CrosshairColorMode = colorName
+            updateCrosshair()
         end)
 end
 
@@ -3879,6 +3983,11 @@ function PageBuilders.Visual()
     end)
     createToggleRow(scroll, "📛", "Name ESP", Colors.Purple, Config.NameESP, function(on)
         DayiHub.SetToggle("NameESP", on)
+    end)
+    createSliderRow(scroll, "📐", "ESP Max Distance", 50, 1000, Config.ESPMaxDistance or 500, Colors.Pink, function(val)
+        DayiHub.SetSlider("ESPMaxDistance", val)
+    end, function(val)
+        return val >= 999 and "999+ (Unlimited)" or tostring(val)
     end)
 end
 
@@ -4344,24 +4453,52 @@ createColorPickerRow = function(parent, iconText, label, accentColor, themes, cu
     for _, themeName in ipairs(themes) do
         local theme = AccentThemes[themeName]
         local isRainbow = themeName == "Rainbow"
-        local swatch = makeButton(swatchContainer, {
-            Size = UDim2.new(0, 24, 0, 24),
-            BackgroundColor3 = isRainbow and Color3.fromRGB(255, 255, 255) or theme.main,
-            Text = isRainbow and "🌈" or "",
-            TextColor3 = Colors.White,
-            TextSize = 12,
-        })
-        makeUICorner(swatch, 12)
-        local selStroke = makeUIStroke(swatch, Colors.White, 2, 1)
-        if themeName == currentTheme then
-            selStroke.Transparency = 0
+        if theme or isRainbow then
+            local hasGrad = theme and type(theme.gradient) == "table" and #theme.gradient >= 2
+            local swatch = makeButton(swatchContainer, {
+                Size = UDim2.new(0, 24, 0, 24),
+                BackgroundColor3 = (isRainbow or hasGrad) and Color3.fromRGB(255, 255, 255) or theme.main,
+                Text = isRainbow and "🌈" or "",
+                TextColor3 = Colors.White,
+                TextSize = 12,
+            })
+            makeUICorner(swatch, 12)
+            if hasGrad then
+                local g = theme.gradient
+                if #g == 2 then
+                    makeUIGradient(swatch, g[1], g[2], 45)
+                else
+                    local grad = Instance.new("UIGradient")
+                    grad.Color = ColorSequence.new({
+                        ColorSequenceKeypoint.new(0, g[1]),
+                        ColorSequenceKeypoint.new(0.5, g[2]),
+                        ColorSequenceKeypoint.new(1, g[#g]),
+                    })
+                    grad.Rotation = 45
+                    grad.Parent = swatch
+                end
+            elseif isRainbow then
+                local grad = Instance.new("UIGradient")
+                grad.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 60, 60)),
+                    ColorSequenceKeypoint.new(0.33, Color3.fromRGB(251, 191, 36)),
+                    ColorSequenceKeypoint.new(0.66, Color3.fromRGB(34, 197, 94)),
+                    ColorSequenceKeypoint.new(1, Color3.fromRGB(160, 60, 255)),
+                })
+                grad.Rotation = 45
+                grad.Parent = swatch
+            end
+            local selStroke = makeUIStroke(swatch, Colors.White, 2, 1)
+            if themeName == currentTheme then
+                selStroke.Transparency = 0
+            end
+            swatch.MouseButton1Click:Connect(function()
+                for _, s in ipairs(swatches) do s.Stroke.Transparency = 1 end
+                selStroke.Transparency = 0
+                if onPick then onPick(themeName) end
+            end)
+            table.insert(swatches, { Button = swatch, Stroke = selStroke })
         end
-        swatch.MouseButton1Click:Connect(function()
-            for _, s in ipairs(swatches) do s.Stroke.Transparency = 1 end
-            selStroke.Transparency = 0
-            if onPick then onPick(themeName) end
-        end)
-        table.insert(swatches, { Button = swatch, Stroke = selStroke })
     end
 end
 
@@ -4631,14 +4768,24 @@ function PageBuilders.Changelog()
             badgeColor = Colors.Green,
             sections = {
                 { type = "added", items = {
-                    "Dedicated Shaders tab added with lighting presets (RTX Realistic, Cyberpunk, Golden Hour, Vibrant Fantasy, Moonlit Night)",
-                    "Custom post-processing controls: Sun Rays, Bloom, Depth of Field, Brightness, Contrast, Saturation sliders",
-                    "Dedicated Aimbot tab added to sidebar navigation",
-                    "Moved Aimbot, Mobile Aimbot, Show Circle, Circle Radius, Bind Key, Target, Smoothness, and Circle Color into the Aimbot tab",
+                    "Dedicated Shaders tab with 8 presets (RTX Realistic, Cyberpunk, Golden Hour, Vibrant Fantasy, Moonlit Night, Sunset Retro, Arctic Frost, Cinematic Noir)",
+                    "RTX Sun Glare, Ground Reflections (glass Fresnel + PBR specular), Atmosphere & Haze, Depth Fog, Custom Time of Day, Skybox Theme, and Ambient Light Boost",
+                    "Custom post-processing controls: Sun Rays, Bloom, Depth of Field (intensity & focus distance), Brightness, Contrast, Saturation, Color Tint, Shadow Softness",
+                    "Dedicated Aimbot tab added to sidebar navigation with Teammate Check, Wall Check, and FOV Circle target filtering",
+                    "Crosshair Overlay added to Aimbot tab with Cross, Dot, Square, Circle shapes, size/thickness/gap sliders, and solid/rainbow/gradient colors",
+                    "Circle Color and Premium Accent Theme expanded with Rainbow and multi-color gradient modes (PurplePink, NeonGrad, SunsetGrad, CyberpunkGrad)",
+                    "ESP Max Distance slider added to Visual tab (999+ unlocks unlimited ESP distance)",
                     "Message Spammer feature added to Misc tab with customizable text and 1, 5, 10 msg/s rate options",
                     "Auto Clicker start cooldown (0.5s) added to prevent accidental clicks upon activation",
+                    "Draggable & scrollable sidebar navigation for both PC and Mobile",
+                }},
+                { type = "fixed", items = {
+                    "Fixed toggle switch knob animation (white knob slides smoothly left/right)",
+                    "Fixed Shader individual toggles & sliders working independently without requiring a preset",
+                    "Fixed Circle Color picker crash on White/gradient swatches and rendered live gradient/rainbow swatches",
                 }},
                 { type = "changed", items = {
+                    "Moved Shaders tab directly above Settings and removed version text from credits/onboarding subtitle",
                     "Cleaned up Visual, Player, and Premium tabs by isolating combat and targeting settings into Aimbot",
                 }},
             },
@@ -5943,7 +6090,7 @@ function Shaders.getOrCreateShaderEffect(className, name)
 end
 
 function Shaders.removeShaderEffects()
-    for _, name in ipairs({"DAYI_Bloom", "DAYI_SunRays", "DAYI_ColorCorrection", "DAYI_DepthOfField"}) do
+    for _, name in ipairs({"DAYI_Bloom", "DAYI_SunRays", "DAYI_ColorCorrection", "DAYI_DepthOfField", "DAYI_Atmosphere", "DAYI_Sky"}) do
         local eff = Lighting:FindFirstChild(name)
         if eff then
             pcall(function() eff:Destroy() end)
@@ -5951,8 +6098,112 @@ function Shaders.removeShaderEffects()
     end
 end
 
+function Shaders.isGroundSurface(obj)
+    if not obj or not obj:IsA("BasePart") then return false end
+    if obj:IsA("Terrain") then return false end
+    -- Skip character parts
+    local model = obj:FindFirstAncestorOfClass("Model")
+    if model and model:FindFirstChildOfClass("Humanoid") then return false end
+    -- Ground/floor/platform heuristic: wide horizontal surface
+    local sz = obj.Size
+    return (sz.X >= 6 or sz.Z >= 6) and (sz.Y <= math.max(sz.X, sz.Z))
+end
+
+function Shaders.restoreReflections()
+    if State.ReflectionConnection then
+        State.ReflectionConnection:Disconnect()
+        State.ReflectionConnection = nil
+    end
+    for obj, saved in pairs(State.ReflectionBackup) do
+        pcall(function()
+            if obj and obj.Parent then
+                obj.Reflectance = saved.Reflectance
+                obj.Material = saved.Material
+            end
+        end)
+    end
+    table.clear(State.ReflectionBackup)
+    if State.ReflectionLightingBackup and State.ReflectionLightingBackup.saved then
+        local lb = State.ReflectionLightingBackup
+        pcall(function()
+            if lb.EnvironmentSpecularScale ~= nil then Lighting.EnvironmentSpecularScale = lb.EnvironmentSpecularScale end
+            if lb.EnvironmentDiffuseScale ~= nil then Lighting.EnvironmentDiffuseScale = lb.EnvironmentDiffuseScale end
+            if lb.ShadowSoftness ~= nil then Lighting.ShadowSoftness = lb.ShadowSoftness end
+            if lb.GlobalShadows ~= nil then Lighting.GlobalShadows = lb.GlobalShadows end
+            if lb.WaterReflectance ~= nil and Workspace.Terrain then
+                Workspace.Terrain.WaterReflectance = lb.WaterReflectance
+            end
+        end)
+        State.ReflectionLightingBackup = {}
+    end
+end
+
+function Shaders.applyReflections()
+    pcall(function()
+        if not Config.ShaderReflections then
+            Shaders.restoreReflections()
+            return
+        end
+
+        if not State.ReflectionLightingBackup or not State.ReflectionLightingBackup.saved then
+            State.ReflectionLightingBackup = {
+                saved = true,
+                EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+                EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+                ShadowSoftness = Lighting.ShadowSoftness,
+                GlobalShadows = Lighting.GlobalShadows,
+                WaterReflectance = Workspace.Terrain and Workspace.Terrain.WaterReflectance or nil,
+            }
+        end
+
+        local intensity = math.clamp(tonumber(Config.ShaderReflectionIntensity) or 0.45, 0.05, 0.95)
+        -- Grazing-angle Fresnel gloss on Glass without washing out floor colors
+        local partReflectance = math.clamp(intensity * 0.28, 0.04, 0.28)
+        Lighting.EnvironmentSpecularScale = 1
+        Lighting.EnvironmentDiffuseScale = 1
+        Lighting.ShadowSoftness = 0.15
+        Lighting.GlobalShadows = true
+        if Workspace.Terrain then
+            Workspace.Terrain.WaterReflectance = math.clamp(intensity + 0.45, 0, 1)
+        end
+
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if Shaders.isGroundSurface(obj) then
+                if State.ReflectionBackup[obj] == nil then
+                    State.ReflectionBackup[obj] = {
+                        Reflectance = obj.Reflectance,
+                        Material = obj.Material,
+                    }
+                end
+                obj.Material = Enum.Material.Glass
+                obj.Reflectance = partReflectance
+            end
+        end
+
+        if not State.ReflectionConnection then
+            State.ReflectionConnection = Workspace.DescendantAdded:Connect(function(obj)
+                if not Config.ShaderReflections then return end
+                task.defer(function()
+                    if Config.ShaderReflections and Shaders.isGroundSurface(obj) then
+                        if State.ReflectionBackup[obj] == nil then
+                            State.ReflectionBackup[obj] = {
+                                Reflectance = obj.Reflectance,
+                                Material = obj.Material,
+                            }
+                        end
+                        local cur = math.clamp((tonumber(Config.ShaderReflectionIntensity) or 0.45) * 0.28, 0.04, 0.28)
+                        obj.Material = Enum.Material.Glass
+                        obj.Reflectance = cur
+                    end
+                end)
+            end)
+        end
+    end)
+end
+
 function Shaders.restoreOriginalLighting()
     pcall(function()
+        Shaders.restoreReflections()
         if State.ShaderOriginals and State.ShaderOriginals.saved then
             local o = State.ShaderOriginals
             if o.Brightness ~= nil then Lighting.Brightness = o.Brightness end
@@ -5960,6 +6211,10 @@ function Shaders.restoreOriginalLighting()
             if o.OutdoorAmbient ~= nil then Lighting.OutdoorAmbient = o.OutdoorAmbient end
             if o.Ambient ~= nil then Lighting.Ambient = o.Ambient end
             if o.ExposureCompensation ~= nil then Lighting.ExposureCompensation = o.ExposureCompensation end
+            if o.ShadowSoftness ~= nil then Lighting.ShadowSoftness = o.ShadowSoftness end
+            if o.FogStart ~= nil then Lighting.FogStart = o.FogStart end
+            if o.FogEnd ~= nil then Lighting.FogEnd = o.FogEnd end
+            if o.FogColor ~= nil then Lighting.FogColor = o.FogColor end
             State.ShaderOriginals = {}
         end
         Shaders.removeShaderEffects()
@@ -5975,6 +6230,10 @@ function Shaders.saveOriginalLighting()
             OutdoorAmbient = Lighting.OutdoorAmbient,
             Ambient = Lighting.Ambient,
             ExposureCompensation = Lighting.ExposureCompensation,
+            ShadowSoftness = Lighting.ShadowSoftness,
+            FogStart = Lighting.FogStart,
+            FogEnd = Lighting.FogEnd,
+            FogColor = Lighting.FogColor,
         }
     end
 end
@@ -5985,8 +6244,11 @@ function Shaders.applyShaders()
         local bVal = tonumber(Config.ShaderBrightness) or 0
         local cVal = tonumber(Config.ShaderContrast) or 0
         local sVal = tonumber(Config.ShaderSaturation) or 0
-        local hasColorAdjust = (math.abs(bVal) > 0.001) or (math.abs(cVal) > 0.001) or (math.abs(sVal) > 0.001)
-        local hasAnyShader = hasPreset or Config.ShaderBloom or Config.ShaderSunRays or Config.ShaderDepthOfField or hasColorAdjust
+        local ambBoost = tonumber(Config.ShaderAmbientBoost) or 0
+        local hasColorAdjust = (math.abs(bVal) > 0.001) or (math.abs(cVal) > 0.001) or (math.abs(sVal) > 0.001) or (ambBoost > 0.001)
+        local hasTint = Config.ShaderTint and Config.ShaderTint ~= "Natural"
+        local hasSky = Config.ShaderSky and Config.ShaderSky ~= "Default"
+        local hasAnyShader = hasPreset or Config.ShaderBloom or Config.ShaderSunRays or Config.ShaderDepthOfField or Config.ShaderReflections or Config.ShaderAtmosphere or Config.ShaderCustomTime or Config.ShaderFogEnabled or hasColorAdjust or hasTint or hasSky
 
         if not hasAnyShader then
             Shaders.restoreOriginalLighting()
@@ -5994,37 +6256,76 @@ function Shaders.applyShaders()
         end
 
         Shaders.saveOriginalLighting()
+        Shaders.applyReflections()
 
         local bloom = Shaders.getOrCreateShaderEffect("BloomEffect", "DAYI_Bloom")
         local sunrays = Shaders.getOrCreateShaderEffect("SunRaysEffect", "DAYI_SunRays")
         local cc = Shaders.getOrCreateShaderEffect("ColorCorrectionEffect", "DAYI_ColorCorrection")
         local dof = Shaders.getOrCreateShaderEffect("DepthOfFieldEffect", "DAYI_DepthOfField")
+        local atmo = Shaders.getOrCreateShaderEffect("Atmosphere", "DAYI_Atmosphere")
 
         bloom.Enabled = Config.ShaderBloom == true
         bloom.Intensity = tonumber(Config.ShaderBloomIntensity) or 0.6
-        bloom.Size = 24
-        bloom.Threshold = 0.8
+        bloom.Size = 20
+        bloom.Threshold = 0.9
 
         sunrays.Enabled = Config.ShaderSunRays == true
         sunrays.Intensity = tonumber(Config.ShaderSunRaysIntensity) or 0.3
-        sunrays.Spread = 0.85
+        sunrays.Spread = 0.28
 
-        cc.Enabled = hasPreset or hasColorAdjust
+        local tintMap = {
+            ["Natural"]      = Color3.fromRGB(255, 255, 255),
+            ["Warm Golden"]  = Color3.fromRGB(255, 228, 196),
+            ["Cool Blue"]    = Color3.fromRGB(210, 232, 255),
+            ["Cyber Violet"] = Color3.fromRGB(238, 210, 255),
+            ["Emerald"]      = Color3.fromRGB(215, 255, 232),
+            ["Noir Mono"]    = Color3.fromRGB(235, 235, 240),
+        }
+
+        cc.Enabled = hasPreset or hasColorAdjust or hasTint
         cc.Brightness = bVal
         cc.Contrast = cVal
-        cc.Saturation = sVal
-        cc.TintColor = Color3.fromRGB(255, 255, 255)
+        cc.Saturation = (Config.ShaderTint == "Noir Mono") and -0.85 or sVal
+        cc.TintColor = tintMap[Config.ShaderTint or "Natural"] or Color3.fromRGB(255, 255, 255)
 
         dof.Enabled = Config.ShaderDepthOfField == true
-        dof.FarIntensity = 0.2
-        dof.FocusDistance = 30
-        dof.InFocusRadius = 25
-        dof.NearIntensity = 0.1
+        local dofInt = math.clamp(tonumber(Config.ShaderDOFIntensity) or 0.25, 0.05, 1.0)
+        dof.FarIntensity = dofInt
+        dof.FocusDistance = math.clamp(tonumber(Config.ShaderDOFFocus) or 35, 5, 150)
+        dof.InFocusRadius = 28
+        dof.NearIntensity = dofInt * 0.45
+
+        if Config.ShaderAtmosphere or hasPreset then
+            atmo.Density = Config.ShaderAtmosphere and math.clamp(tonumber(Config.ShaderAtmoDensity) or 0.25, 0, 0.8) or 0.24
+            atmo.Offset = 0.25
+            atmo.Color = Color3.fromRGB(200, 218, 242)
+            atmo.Decay = Color3.fromRGB(115, 135, 170)
+            atmo.Glare = 0.25
+            atmo.Haze = Config.ShaderAtmosphere and math.clamp(tonumber(Config.ShaderAtmoHaze) or 1.5, 0, 5) or 1.4
+        else
+            atmo.Density = 0
+            atmo.Haze = 0
+            atmo.Glare = 0
+        end
+
+        if Config.ShaderShadowSoftness ~= nil then
+            Lighting.ShadowSoftness = math.clamp(tonumber(Config.ShaderShadowSoftness) or 0.2, 0, 1)
+        end
 
         if Config.ShaderPreset == "RTX Realistic" then
-            cc.TintColor = Color3.fromRGB(255, 250, 245)
-            Lighting.Brightness = 2.2
-            Lighting.ExposureCompensation = 0.1
+            local glare = math.clamp(tonumber(Config.ShaderSunGlare) or 0.4, 0, 2)
+            bloom.Threshold = math.clamp(0.98 - glare * 0.08, 0.78, 1.0)
+            bloom.Intensity = math.clamp((tonumber(Config.ShaderBloomIntensity) or 0.35) * (0.35 + glare * 0.45), 0, 1.2)
+            sunrays.Intensity = math.clamp((tonumber(Config.ShaderSunRaysIntensity) or 0.18) * (glare * 0.45), 0, 0.45)
+            sunrays.Spread = math.clamp(0.18 + glare * 0.14, 0.12, 0.45)
+            cc.TintColor = Color3.fromRGB(255, 250, 246)
+            cc.Contrast = math.max(cVal, 0.20)
+            cc.Saturation = math.max(sVal, 0.28)
+            atmo.Density = 0.26
+            atmo.Glare = math.clamp(glare * 0.35, 0, 0.8)
+            atmo.Haze = 1.5
+            Lighting.Brightness = 1.1 + glare * 0.4
+            Lighting.ExposureCompensation = -0.18 + glare * 0.16
         elseif Config.ShaderPreset == "Cyberpunk" then
             bloom.Threshold = 0.4
             bloom.Intensity = math.max(tonumber(Config.ShaderBloomIntensity) or 1.5, 1.5)
@@ -6049,6 +6350,75 @@ function Shaders.applyShaders()
             Lighting.Brightness = 1.2
             Lighting.ClockTime = 0
             Lighting.OutdoorAmbient = Color3.fromRGB(30, 45, 75)
+        elseif Config.ShaderPreset == "Sunset Retro" then
+            bloom.Threshold = 0.65
+            cc.TintColor = Color3.fromRGB(255, 200, 225)
+            atmo.Color = Color3.fromRGB(255, 170, 200)
+            atmo.Decay = Color3.fromRGB(140, 70, 120)
+            Lighting.Brightness = 1.5
+            Lighting.ClockTime = 18.1
+            Lighting.OutdoorAmbient = Color3.fromRGB(130, 75, 110)
+        elseif Config.ShaderPreset == "Arctic Frost" then
+            bloom.Threshold = 0.85
+            cc.TintColor = Color3.fromRGB(215, 240, 255)
+            atmo.Color = Color3.fromRGB(210, 235, 255)
+            atmo.Decay = Color3.fromRGB(140, 175, 210)
+            Lighting.Brightness = 1.65
+            Lighting.ClockTime = 11.5
+            Lighting.OutdoorAmbient = Color3.fromRGB(130, 155, 185)
+        elseif Config.ShaderPreset == "Cinematic Noir" then
+            bloom.Threshold = 0.8
+            cc.TintColor = Color3.fromRGB(235, 235, 240)
+            cc.Saturation = -0.85
+            cc.Contrast = 0.35
+            Lighting.Brightness = 1.0
+            Lighting.ClockTime = 20.5
+            Lighting.OutdoorAmbient = Color3.fromRGB(45, 45, 55)
+        end
+        if Config.ShaderCustomTime then
+            Lighting.ClockTime = math.clamp(tonumber(Config.ShaderClockTime) or 14, 0, 24)
+        end
+
+        if ambBoost > 0.001 then
+            local a = math.floor(ambBoost * 165)
+            Lighting.Ambient = Color3.fromRGB(a, a, math.min(255, a + 10))
+        end
+
+        if Config.ShaderFogEnabled then
+            Lighting.FogStart = 40
+            Lighting.FogEnd = math.clamp(tonumber(Config.ShaderFogEnd) or 600, 100, 2500)
+        elseif State.ShaderOriginals and State.ShaderOriginals.saved then
+            Lighting.FogStart = State.ShaderOriginals.FogStart
+            Lighting.FogEnd = State.ShaderOriginals.FogEnd
+        end
+
+        local existingSky = Lighting:FindFirstChild("DAYI_Sky")
+        if hasSky then
+            local sky = existingSky or Shaders.getOrCreateShaderEffect("Sky", "DAYI_Sky")
+            sky.CelestialBodiesShown = true
+            if Config.ShaderSky == "Clear Blue" then
+                sky.StarCount = 0
+                sky.SunAngularSize = 14
+                atmo.Color = Color3.fromRGB(165, 210, 255)
+                atmo.Decay = Color3.fromRGB(90, 140, 210)
+            elseif Config.ShaderSky == "Golden Sunset" then
+                sky.StarCount = 800
+                sky.SunAngularSize = 22
+                atmo.Color = Color3.fromRGB(255, 195, 130)
+                atmo.Decay = Color3.fromRGB(190, 95, 70)
+            elseif Config.ShaderSky == "Purple Nebula" then
+                sky.StarCount = 4500
+                sky.MoonAngularSize = 18
+                atmo.Color = Color3.fromRGB(190, 140, 255)
+                atmo.Decay = Color3.fromRGB(95, 50, 155)
+            elseif Config.ShaderSky == "Starry Night" then
+                sky.StarCount = 5000
+                sky.MoonAngularSize = 16
+                atmo.Color = Color3.fromRGB(45, 65, 115)
+                atmo.Decay = Color3.fromRGB(18, 25, 50)
+            end
+        elseif existingSky then
+            pcall(function() existingSky:Destroy() end)
         end
     end)
 end
@@ -6423,14 +6793,29 @@ local function refreshAllESP()
 end
 
 local function updateESP()
+    local localHRP = getHRP(LocalPlayer)
+    local maxDist = Config.ESPMaxDistance or 500
     for player, espData in pairs(State.ESPObjects) do
         local char = player.Character
-        if not char or not isAlive(player) then
+        local hrp2 = char and char:FindFirstChild("HumanoidRootPart")
+        local outOfRange = false
+        if maxDist < 999 and hrp2 and localHRP then
+            outOfRange = (hrp2.Position - localHRP.Position).Magnitude > maxDist
+        end
+        if not char or not isAlive(player) or outOfRange then
             if espData.highlight then espData.highlight.Adornee = nil end
             if espData.box then
                 espData.box.box.Visible = false
                 espData.box.healthBarBg.Visible = false
                 espData.box.healthBarFill.Visible = false
+            end
+            if espData.skeletonLines then
+                for _, bone in ipairs(espData.skeletonLines) do
+                    bone.line.Visible = false
+                end
+            end
+            if espData.nameLabel then
+                espData.nameLabel.Visible = false
             end
         else
             if espData.highlight then
@@ -6671,6 +7056,160 @@ end
 local function startCircleUpdater()
     -- No per-frame update needed for 2D ring; it stays centered on screen.
     -- Kept for compatibility.
+end
+
+local function updateCrosshair()
+    if State.CrosshairRGBConn then
+        State.CrosshairRGBConn:Disconnect()
+        State.CrosshairRGBConn = nil
+    end
+
+    if not State.CrosshairGui or not State.CrosshairGui.Parent then
+        pcall(function() _DE._dayiDel("DAYI_CROSSHAIR") end)
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "DAYI_CROSSHAIR"
+        gui.ResetOnSpawn = false
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        gui.IgnoreGuiInset = true
+        pcall(function() gui.Parent = CoreGui end)
+        if gui.Parent == nil then
+            gui.Parent = _DE._dayiGetGui()
+        end
+        State.CrosshairGui = gui
+    end
+
+    if not State.CrosshairContainer or not State.CrosshairContainer.Parent then
+        local container = Instance.new("Frame")
+        container.Name = "CrosshairContainer"
+        container.AnchorPoint = Vector2.new(0.5, 0.5)
+        container.Position = UDim2.new(0.5, 0, 0.5, 0)
+        container.Size = UDim2.new(0, 0, 0, 0)
+        container.BackgroundTransparency = 1
+        container.ZIndex = 31
+        container.Visible = false
+        container.Parent = State.CrosshairGui
+        State.CrosshairContainer = container
+    end
+
+    local container = State.CrosshairContainer
+    for _, child in ipairs(container:GetChildren()) do
+        child:Destroy()
+    end
+
+    if not Config.CrosshairEnabled then
+        container.Visible = false
+        return
+    end
+
+    local shape = Config.CrosshairShape or "Cross"
+    local size = math.max(4, math.floor(Config.CrosshairSize or 16))
+    local thick = math.max(1, math.floor(Config.CrosshairThickness or 2))
+    local gap = math.max(0, math.floor(Config.CrosshairGap or 4))
+    local colorTargets = {}
+
+    local function addBar(name, anchor, pos, barSize)
+        local f = Instance.new("Frame")
+        f.Name = name
+        f.BorderSizePixel = 0
+        f.AnchorPoint = anchor
+        f.Position = pos
+        f.Size = barSize
+        f.ZIndex = 31
+        f.Parent = container
+        table.insert(colorTargets, { obj = f, prop = "BackgroundColor3" })
+    end
+
+    if shape == "Dot" then
+        local d = math.max(4, math.floor(size * 0.5))
+        local dot = Instance.new("Frame")
+        dot.Name = "Dot"
+        dot.BorderSizePixel = 0
+        dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        dot.Position = UDim2.new(0.5, 0, 0.5, 0)
+        dot.Size = UDim2.new(0, d, 0, d)
+        dot.ZIndex = 31
+        dot.Parent = container
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = dot
+        table.insert(colorTargets, { obj = dot, prop = "BackgroundColor3" })
+    elseif shape == "Square" or shape == "Circle" then
+        local ring = Instance.new("Frame")
+        ring.Name = shape
+        ring.BackgroundTransparency = 1
+        ring.AnchorPoint = Vector2.new(0.5, 0.5)
+        ring.Position = UDim2.new(0.5, 0, 0.5, 0)
+        ring.Size = UDim2.new(0, size * 2, 0, size * 2)
+        ring.ZIndex = 31
+        ring.Parent = container
+        if shape == "Circle" then
+            local corner = Instance.new("UICorner")
+            corner.CornerRadius = UDim.new(1, 0)
+            corner.Parent = ring
+        end
+        local stroke = Instance.new("UIStroke")
+        stroke.Thickness = thick
+        stroke.Transparency = 0
+        stroke.Parent = ring
+        table.insert(colorTargets, { obj = stroke, prop = "Color" })
+    else
+        addBar("Top", Vector2.new(0.5, 1), UDim2.new(0.5, 0, 0.5, -gap), UDim2.new(0, thick, 0, size))
+        addBar("Bottom", Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0.5, gap), UDim2.new(0, thick, 0, size))
+        addBar("Left", Vector2.new(1, 0.5), UDim2.new(0.5, -gap, 0.5, 0), UDim2.new(0, size, 0, thick))
+        addBar("Right", Vector2.new(0, 0.5), UDim2.new(0.5, gap, 0.5, 0), UDim2.new(0, size, 0, thick))
+    end
+
+    local function applyCrosshairColor(c)
+        for _, item in ipairs(colorTargets) do
+            if item.obj and item.obj.Parent then
+                item.obj[item.prop] = c
+            end
+        end
+    end
+
+    local mode = Config.CrosshairColorMode or "White"
+    local solidColors = {
+        Cyan   = Color3.fromRGB(0, 220, 220),
+        Red    = Color3.fromRGB(255, 60, 60),
+        Green  = Color3.fromRGB(34, 197, 94),
+        Pink   = Color3.fromRGB(236, 72, 153),
+        Purple = Color3.fromRGB(160, 60, 255),
+        Amber  = Color3.fromRGB(251, 191, 36),
+        White  = Color3.fromRGB(255, 255, 255),
+    }
+    local gradStops = {
+        PurplePink    = { Color3.fromRGB(160, 60, 255), Color3.fromRGB(236, 72, 153) },
+        NeonGrad      = { Color3.fromRGB(50, 255, 160), Color3.fromRGB(0, 220, 255) },
+        SunsetGrad    = { Color3.fromRGB(255, 80, 40), Color3.fromRGB(251, 191, 36), Color3.fromRGB(236, 72, 153) },
+        CyberpunkGrad = { Color3.fromRGB(0, 220, 255), Color3.fromRGB(160, 60, 255), Color3.fromRGB(0, 220, 180) },
+    }
+
+    if solidColors[mode] then
+        applyCrosshairColor(solidColors[mode])
+    elseif mode == "Rainbow" then
+        local hue = 0
+        State.CrosshairRGBConn = RunService.Heartbeat:Connect(function()
+            hue = (hue + 0.004) % 1
+            applyCrosshairColor(Color3.fromHSV(hue, 1, 1))
+        end)
+    elseif gradStops[mode] then
+        local stops = gradStops[mode]
+        local nStops = #stops
+        local t = 0
+        State.CrosshairRGBConn = RunService.Heartbeat:Connect(function()
+            t = (t + 0.004) % 1
+            local scaled = t * (nStops - 1)
+            local idx = math.floor(scaled) + 1
+            local alpha = scaled - math.floor(scaled)
+            local c1 = stops[idx]
+            local c2 = stops[math.min(idx + 1, nStops)]
+            applyCrosshairColor(c1:Lerp(c2, alpha))
+        end)
+    else
+        applyCrosshairColor(Color3.fromRGB(255, 255, 255))
+    end
+
+    container.Visible = true
 end
 
 --==========================================================================
@@ -7181,6 +7720,7 @@ function DayiHub.SetToggle(name, value)
     elseif name == "Aimbot" then toggleAimbot()
     elseif name == "MobileAimbot" then toggleMobileAimbot()
     elseif name == "ShowCircle" then updateCircle()
+    elseif name == "CrosshairEnabled" then updateCrosshair()
     elseif name == "SpeedHack" then applyWalkSpeed()
     elseif name == "BunnyHop" then setupBunnyHop()
     elseif name == "AutoJump" then setupAutoJump()
@@ -7195,7 +7735,7 @@ function DayiHub.SetToggle(name, value)
         else
             clearBackgroundParticles()
         end
-    elseif name == "ShaderBloom" or name == "ShaderSunRays" or name == "ShaderDepthOfField" then
+    elseif name == "ShaderBloom" or name == "ShaderSunRays" or name == "ShaderDepthOfField" or name == "ShaderReflections" or name == "ShaderAtmosphere" or name == "ShaderCustomTime" or name == "ShaderFogEnabled" then
         Shaders.applyShaders()
     end
 end
@@ -7210,6 +7750,9 @@ function DayiHub.SetSlider(name, value)
         Config.AutoClickerInterval = math.clamp(math.floor(tonumber(value) or 120), 40, 1000)
         if Config.AutoClicker then setupAutoClicker() end
     elseif name == "CircleRadius" then updateCircle()
+    elseif name == "ESPMaxDistance" then Config.ESPMaxDistance = value
+    elseif name == "CrosshairSize" or name == "CrosshairThickness" or name == "CrosshairGap" then
+        updateCrosshair()
     elseif name == "JumpPower" then applyJumpPower()
     elseif name == "CameraFOV" then applyCameraFOV()
     elseif name == "ParticleLevel" then
@@ -7222,7 +7765,7 @@ function DayiHub.SetSlider(name, value)
         if MainFrameScale then
             MainFrameScale.Scale = (value / 100) * MobileUIScale
         end
-    elseif name == "ShaderBloomIntensity" or name == "ShaderSunRaysIntensity" or name == "ShaderBrightness" or name == "ShaderContrast" or name == "ShaderSaturation" then
+    elseif name == "ShaderBloomIntensity" or name == "ShaderSunRaysIntensity" or name == "ShaderBrightness" or name == "ShaderContrast" or name == "ShaderSaturation" or name == "ShaderReflectionIntensity" or name == "ShaderSunGlare" or name == "ShaderClockTime" or name == "ShaderAtmoDensity" or name == "ShaderAtmoHaze" or name == "ShaderDOFIntensity" or name == "ShaderDOFFocus" or name == "ShaderShadowSoftness" or name == "ShaderAmbientBoost" or name == "ShaderFogEnd" then
         Shaders.applyShaders()
     end
 end
@@ -7231,13 +7774,16 @@ function DayiHub.SetShaderPreset(preset)
     Config.ShaderPreset = preset
     if preset == "RTX Realistic" then
         Config.ShaderBloom = true
-        Config.ShaderBloomIntensity = 0.6
+        Config.ShaderBloomIntensity = 0.35
         Config.ShaderSunRays = true
-        Config.ShaderSunRaysIntensity = 0.3
-        Config.ShaderBrightness = 0.05
-        Config.ShaderContrast = 0.15
-        Config.ShaderSaturation = 0.2
+        Config.ShaderSunRaysIntensity = 0.18
+        Config.ShaderSunGlare = 0.4
+        Config.ShaderBrightness = 0.02
+        Config.ShaderContrast = 0.12
+        Config.ShaderSaturation = 0.18
         Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.55
     elseif preset == "Cyberpunk" then
         Config.ShaderBloom = true
         Config.ShaderBloomIntensity = 1.8
@@ -7247,6 +7793,8 @@ function DayiHub.SetShaderPreset(preset)
         Config.ShaderContrast = 0.35
         Config.ShaderSaturation = 0.45
         Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.45
     elseif preset == "Golden Hour" then
         Config.ShaderBloom = true
         Config.ShaderBloomIntensity = 0.7
@@ -7256,6 +7804,8 @@ function DayiHub.SetShaderPreset(preset)
         Config.ShaderContrast = 0.2
         Config.ShaderSaturation = 0.3
         Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.45
     elseif preset == "Vibrant Fantasy" then
         Config.ShaderBloom = true
         Config.ShaderBloomIntensity = 0.6
@@ -7265,6 +7815,8 @@ function DayiHub.SetShaderPreset(preset)
         Config.ShaderContrast = 0.2
         Config.ShaderSaturation = 0.55
         Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.45
     elseif preset == "Moonlit Night" then
         Config.ShaderBloom = true
         Config.ShaderBloomIntensity = 0.8
@@ -7274,10 +7826,50 @@ function DayiHub.SetShaderPreset(preset)
         Config.ShaderContrast = 0.25
         Config.ShaderSaturation = -0.1
         Config.ShaderDepthOfField = true
+    elseif preset == "Sunset Retro" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.9
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.45
+        Config.ShaderBrightness = 0.04
+        Config.ShaderContrast = 0.25
+        Config.ShaderSaturation = 0.4
+        Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.55
+    elseif preset == "Arctic Frost" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.45
+        Config.ShaderSunRays = true
+        Config.ShaderSunRaysIntensity = 0.25
+        Config.ShaderBrightness = 0.04
+        Config.ShaderContrast = 0.18
+        Config.ShaderSaturation = 0.12
+        Config.ShaderDepthOfField = false
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.6
+    elseif preset == "Cinematic Noir" then
+        Config.ShaderBloom = true
+        Config.ShaderBloomIntensity = 0.5
+        Config.ShaderSunRays = false
+        Config.ShaderBrightness = -0.05
+        Config.ShaderContrast = 0.35
+        Config.ShaderSaturation = -0.85
+        Config.ShaderDepthOfField = true
+        Config.ShaderReflections = true
+        Config.ShaderReflectionIntensity = 0.5
     elseif preset == "None" then
         Config.ShaderBloom = false
         Config.ShaderSunRays = false
         Config.ShaderDepthOfField = false
+        Config.ShaderReflections = false
+        Config.ShaderReflectionIntensity = 0.45
+        Config.ShaderAtmosphere = false
+        Config.ShaderCustomTime = false
+        Config.ShaderTint = "Natural"
+        Config.ShaderSky = "Default"
+        Config.ShaderAmbientBoost = 0.0
+        Config.ShaderFogEnabled = false
         Config.ShaderBrightness = 0.0
         Config.ShaderContrast = 0.0
         Config.ShaderSaturation = 0.0
@@ -9540,6 +10132,7 @@ local function buildMainUI()
     pcall(toggleMobileAimbot)
     pcall(updateCircle)
     pcall(startCircleUpdater)
+    pcall(updateCrosshair)
     pcall(applyWalkSpeed)
     pcall(applyCameraFOV)
     pcall(setupBunnyHop)
